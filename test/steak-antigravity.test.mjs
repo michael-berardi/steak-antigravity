@@ -318,6 +318,7 @@ describe("steak-antigravity manifest & contracts", () => {
       ".previous",
       "verify/<conversation>.pending.json",
       "ui-transcript-state/<session>.json",
+      "pane-activity/pid-<pid>.json",
       "pane-activity/<tmux-session>.json",
       "usap-events/<pid>.jsonl",
       "--uninstall",

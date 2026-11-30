@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 - 2026-11-30
+
+- Fix per-pane Antigravity subagent activity collisions after UltraTerm slot renumbering (`lib/pane_activity.py`, `scripts/antigravity_statusline.py`, `scripts/ui_transcript_sync.py`):
+  - Resolve live `(pane_pid, session_name)` directly from tmux (`display-message -p "#{pane_pid}\t#{session_name}"`) instead of trusting the launch-time `ULTRATERM_TMUX_SESSION` environment variable, failing closed if tmux is unreachable or returns a non-UltraTerm session name.
+  - Key private pane-activity state by owning PID (`pid-<pid>.json` + `pid-<pid>.lock`) with transparent one-release migration from legacy `<tmux-session>.json`, non-nested lock ordering (`pid-<pid>.lock` released before `out-<session>.lock`), and safe cleanup of prior renumbered snapshots only when owned by the same PID.
+  - Reap dead-PID `.*.tmp` files immediately on write and sweep dead-PID private state/lock files at `SessionStart`.
+  - Prevent child/swarm-worker hooks from rotating `ULTRATERM_UI_TRANSCRIPT_FILE` away from a `statusLine`-pinned foreground coordinator, preserving the pane's UI transcript and sidebar session title.
+  - Raise `antigravity_statusline.py`'s `MAX_STDIN_BYTES` bound from 256 KiB to 4 MiB so large swarm payloads (whose `subagents[].role` carries worker briefs) are not silently dropped.
+
 ## 0.5.0 - 2026-11-26
 
 - Add update notices and `steak-antigravity update` (update contract v1, `lib/update_check.py`, [docs/updates.md](docs/updates.md)):

@@ -44,7 +44,7 @@ import ut_common  # noqa: E402
 import pane_activity  # noqa: E402
 import update_check  # noqa: E402
 
-MAX_STDIN_BYTES = 256 * 1024
+MAX_STDIN_BYTES = 4 * 1024 * 1024
 SCHEMA_VERSION = 1
 SNAPSHOT_SOURCE = "antigravity-statusline"
 _FRAC_RE = re.compile(r"\.(\d+)")

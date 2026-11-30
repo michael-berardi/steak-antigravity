@@ -5,6 +5,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -208,7 +209,7 @@ class TestPaneActivity(unittest.TestCase):
         self.assertEqual(self._read_public()["inactiveSubagents"], 2)
 
         # Private state must not contain raw conversation IDs either.
-        priv_raw = (self.data_dir / "pane-activity" / "ultraterm-matrix-1.json").read_text(encoding="utf-8")
+        priv_raw = (self.data_dir / "pane-activity" / "pid-47084.json").read_text(encoding="utf-8")
         for raw_id in (coord, w1, w2):
             self.assertNotIn(raw_id, priv_raw)
 
@@ -238,7 +239,7 @@ class TestPaneActivity(unittest.TestCase):
             data_dir=self.data_dir,
             now_seconds=t0 + 1,
         )
-        priv = json.loads((self.data_dir / "pane-activity" / "ultraterm-matrix-1.json").read_text(encoding="utf-8"))
+        priv = json.loads((self.data_dir / "pane-activity" / "pid-47084.json").read_text(encoding="utf-8"))
         self.assertEqual(priv["coordinatorHash"], "")
 
         # UI transcript state pins coordinator AND re-pins on /new (clearing old leases).
@@ -439,7 +440,7 @@ class TestPaneActivity(unittest.TestCase):
         self.assertEqual(self._read_public("ultraterm-matrix-2")["activeSubagents"], 0)
 
         # Non-blocking lock times out cleanly instead of hanging.
-        lock_file = self.data_dir / "pane-activity" / "ultraterm-matrix-2.lock"
+        lock_file = self.data_dir / "pane-activity" / "pid-100.lock"
         with open(lock_file, "wb") as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
@@ -522,6 +523,523 @@ class TestPaneActivity(unittest.TestCase):
         self.assertEqual(res.stdout, "")
         self.assertTrue(usage_out.is_file())
         self.assertFalse((self.panes_dir / "ultraterm-matrix-7.json").exists())
+
+    def test_slot_renumbering_collision_isolates_two_live_panes_and_preserves_child_maps(self) -> None:
+        # Pane A (pid 50001) started in slot 5 (stale env ULTRATERM_TMUX_SESSION=ultraterm-matrix-5)
+        # and moved to slot 4. Pane B (pid 50002) now occupies slot 5.
+        t0 = 1_795_665_000
+        with (
+            mock.patch.dict(os.environ, {"ULTRATERM_TMUX_SESSION": "ultraterm-matrix-5"}, clear=False),
+            mock.patch.object(pane_activity, "_verify_pane_pid_ancestry", return_value=True),
+        ):
+            with mock.patch.object(
+                pane_activity, "_pane_identity_for_current_pane", return_value=(50001, "ultraterm-matrix-4")
+            ):
+                self.assertTrue(
+                    pane_activity.record_statusline(
+                        {"conversation_id": "coord-a", "agent_state": "idle", "subagents": [{"status": "running"}]},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0,
+                    )
+                )
+                self.assertTrue(
+                    pane_activity.record_hook_event(
+                        "pre-invocation",
+                        {"conversationId": "worker-a1"},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0 + 1,
+                    )
+                )
+            with mock.patch.object(
+                pane_activity, "_pane_identity_for_current_pane", return_value=(50002, "ultraterm-matrix-5")
+            ):
+                self.assertTrue(
+                    pane_activity.record_statusline(
+                        {
+                            "conversation_id": "coord-b",
+                            "agent_state": "idle",
+                            "subagents": [{"status": "running"}] * 22,
+                        },
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0 + 2,
+                    )
+                )
+                self.assertTrue(
+                    pane_activity.record_hook_event(
+                        "pre-invocation",
+                        {"conversationId": "worker-b1"},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0 + 3,
+                    )
+                )
+
+        snap_a = self._read_public("ultraterm-matrix-4")
+        snap_b = self._read_public("ultraterm-matrix-5")
+        self.assertEqual(snap_a["pid"], 50001)
+        self.assertEqual(snap_a["activeSubagents"], 1)
+        self.assertEqual(snap_b["pid"], 50002)
+        self.assertEqual(snap_b["activeSubagents"], 22)
+        priv_a = json.loads((self.data_dir / "pane-activity" / "pid-50001.json").read_text(encoding="utf-8"))
+        priv_b = json.loads((self.data_dir / "pane-activity" / "pid-50002.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(priv_a["activeChildren"]), 1)
+        self.assertEqual(len(priv_b["activeChildren"]), 1)
+
+    def test_renumber_cleanup_unlinks_own_old_slot_but_never_foreign_occupant(self) -> None:
+        t0 = 1_795_665_000
+        # Pane A starts on slot 5.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-a", "subagents": [{"status": "running"}]},
+                tmux_session="ultraterm-matrix-5",
+                agy_pid=60001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0,
+            )
+        )
+        self.assertTrue((self.panes_dir / "ultraterm-matrix-5.json").exists())
+
+        # Pane A moves to slot 4 while slot 5 still holds A's pid -> old 5.json is cleaned up.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-a", "subagents": [{"status": "running"}]},
+                tmux_session="ultraterm-matrix-4",
+                agy_pid=60001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0 + 5,
+            )
+        )
+        self.assertFalse((self.panes_dir / "ultraterm-matrix-5.json").exists())
+        self.assertEqual(self._read_public("ultraterm-matrix-4")["pid"], 60001)
+
+        # Pane B takes slot 4 before Pane A moves to slot 3 -> Pane A must NOT unlink Pane B's 4.json.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-b", "subagents": [{"status": "running"}] * 3},
+                tmux_session="ultraterm-matrix-4",
+                agy_pid=60002,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0 + 10,
+            )
+        )
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-a", "subagents": [{"status": "running"}]},
+                tmux_session="ultraterm-matrix-3",
+                agy_pid=60001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0 + 12,
+            )
+        )
+        self.assertTrue((self.panes_dir / "ultraterm-matrix-4.json").exists())
+        self.assertEqual(self._read_public("ultraterm-matrix-4")["pid"], 60002)
+        self.assertEqual(self._read_public("ultraterm-matrix-4")["activeSubagents"], 3)
+        self.assertEqual(self._read_public("ultraterm-matrix-3")["pid"], 60001)
+
+    def test_concurrent_two_process_writers_preserve_child_maps_without_deadlock(self) -> None:
+        worker_code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pane_activity
+
+panes_dir = Path(sys.argv[2])
+data_dir = Path(sys.argv[3])
+pid = int(sys.argv[4])
+session = sys.argv[5]
+coord = f"coord-{pid}"
+t0 = 1_795_665_000
+assert pane_activity.record_statusline(
+    {"conversation_id": coord, "agent_state": "idle"},
+    tmux_session=session, agy_pid=pid, panes_dir=panes_dir, data_dir=data_dir, now_seconds=t0,
+)
+for i in range(20):
+    assert pane_activity.record_hook_event(
+        "pre-invocation",
+        {"conversationId": f"w-{pid}-{i}"},
+        tmux_session=session, agy_pid=pid, panes_dir=panes_dir, data_dir=data_dir, now_seconds=t0 + i + 1,
+    )
+"""
+        p1 = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", worker_code, str(ROOT / "lib"), str(self.panes_dir), str(self.data_dir), "70001", "ultraterm-matrix-4"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", worker_code, str(ROOT / "lib"), str(self.panes_dir), str(self.data_dir), "70002", "ultraterm-matrix-5"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        out1, err1 = p1.communicate(timeout=30)
+        out2, err2 = p2.communicate(timeout=30)
+        self.assertEqual(p1.returncode, 0, f"p1 failed: {out1} {err1}")
+        self.assertEqual(p2.returncode, 0, f"p2 failed: {out2} {err2}")
+        self.assertEqual(self._read_public("ultraterm-matrix-4")["activeSubagents"], 20)
+        self.assertEqual(self._read_public("ultraterm-matrix-5")["activeSubagents"], 20)
+        priv1 = json.loads((self.data_dir / "pane-activity" / "pid-70001.json").read_text(encoding="utf-8"))
+        priv2 = json.loads((self.data_dir / "pane-activity" / "pid-70002.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(priv1["activeChildren"]), 20)
+        self.assertEqual(len(priv2["activeChildren"]), 20)
+
+    def test_tmux_resolution_fails_closed_on_error_or_invalid_session_and_falls_back_only_when_empty(self) -> None:
+        t0 = 1_795_665_000
+        with (
+            mock.patch.dict(os.environ, {"ULTRATERM_TMUX_SESSION": "ultraterm-matrix-5"}, clear=False),
+            mock.patch.object(pane_activity.ut_common, "resolve_pane", return_value="%99"),
+            mock.patch.object(pane_activity, "_verify_pane_pid_ancestry", return_value=True),
+        ):
+            # tmux failure -> fail closed (do not write even though env var is valid)
+            with mock.patch.object(pane_activity.ut_common, "run", return_value=None):
+                self.assertFalse(
+                    pane_activity.record_statusline(
+                        {"conversation_id": "c1"},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0,
+                    )
+                )
+            self.assertFalse((self.panes_dir / "ultraterm-matrix-5.json").exists())
+
+            # Non-UltraTerm session name -> fail closed
+            bad_res = subprocess.CompletedProcess(args=[], returncode=0, stdout="47084\tpersonal-work\n", stderr="")
+            with mock.patch.object(pane_activity.ut_common, "run", return_value=bad_res):
+                self.assertFalse(
+                    pane_activity.record_statusline(
+                        {"conversation_id": "c1"},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0,
+                    )
+                )
+            self.assertFalse((self.panes_dir / "ultraterm-matrix-5.json").exists())
+
+            # Valid pane_pid with empty session_name -> falls back to valid env after ancestry check
+            empty_sess = subprocess.CompletedProcess(args=[], returncode=0, stdout="47084\t\n", stderr="")
+            with mock.patch.object(pane_activity.ut_common, "run", return_value=empty_sess):
+                self.assertTrue(
+                    pane_activity.record_statusline(
+                        {"conversation_id": "c1"},
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t0,
+                    )
+                )
+            self.assertEqual(self._read_public("ultraterm-matrix-5")["pid"], 47084)
+
+    def test_legacy_state_migration_dead_pid_sweeps_and_waiting_subagent_state(self) -> None:
+        t0 = 1_795_665_000
+        state_dir = self.data_dir / "pane-activity"
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Pre-existing legacy state for a live pid migrates cleanly into pid-<pid>.json.
+        live_pid = os.getpid()
+        legacy = pane_activity._fresh_state(live_pid)
+        legacy["coordinatorHash"] = pane_activity._hash_conv_id("coord-legacy")
+        legacy["coordinatorPinnedByStatusline"] = True
+        legacy["activeChildren"] = {pane_activity._hash_conv_id("w-legacy"): t0}
+        (state_dir / "ultraterm-matrix-2.json").write_text(json.dumps(legacy), encoding="utf-8")
+        # Corrupt legacy file for another slot never crashes.
+        (state_dir / "ultraterm-matrix-8.json").write_text("{corrupt", encoding="utf-8")
+        # Dead-PID state + lock files are swept on session-start while live ones remain.
+        (state_dir / "pid-2147483647.json").write_text(json.dumps({"pid": 2_147_483_647}), encoding="utf-8")
+        (state_dir / "pid-2147483647.lock").write_text("", encoding="utf-8")
+        (state_dir / "ultraterm-matrix-9.json").write_text(json.dumps({"pid": 2_147_483_647}), encoding="utf-8")
+        (state_dir / "ultraterm-matrix-9.lock").write_text("", encoding="utf-8")
+
+        self.assertTrue(
+            pane_activity.record_hook_event(
+                "session-start",
+                {"conversationId": "w-new"},
+                tmux_session="ultraterm-matrix-2",
+                agy_pid=live_pid,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0 + 5,
+            )
+        )
+        # Migrated w-legacy + new w-new = 2 active children.
+        self.assertEqual(self._read_public("ultraterm-matrix-2")["activeSubagents"], 2)
+        self.assertTrue((state_dir / f"pid-{live_pid}.json").exists())
+        self.assertFalse((state_dir / "pid-2147483647.json").exists())
+        self.assertFalse((state_dir / "pid-2147483647.lock").exists())
+        self.assertFalse((state_dir / "ultraterm-matrix-9.json").exists())
+        self.assertFalse((state_dir / "ultraterm-matrix-9.lock").exists())
+
+        # Dead-PID temp files are reaped immediately regardless of mtime; live-PID temps stay.
+        dead_tmp = self.panes_dir / ".ultraterm-matrix-5.json.2147483647.1796013533211142000.tmp"
+        live_tmp = self.panes_dir / f".ultraterm-matrix-5.json.{live_pid}.1796013533211142000.tmp"
+        dead_tmp.write_text("dead", encoding="utf-8")
+        live_tmp.write_text("live", encoding="utf-8")
+        pane_activity.sweep_stale_temp_files(self.panes_dir, now=float(time.time()))
+        self.assertFalse(dead_tmp.exists())
+        self.assertTrue(live_tmp.exists())
+
+        # Subagent status extraction excludes waiting/idle states if ever reported.
+        running, completed = pane_activity._extract_statusline_subagent_counts(
+            {
+                "subagents": [
+                    {"status": "running"},
+                    {"status": "running", "state": "waiting"},
+                    {"status": "running", "state": "idle"},
+                    {"status": "waiting"},
+                    {"status": "completed"},
+                ]
+            }
+        )
+        self.assertEqual((running, completed), (1, 1))
+
+    def test_child_conversation_cannot_rotate_pinned_coordinator_ui_transcript(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import ui_transcript_sync  # noqa: E402
+
+        t0 = 1_795_665_000
+        ui_dir = self.tmp / "ui-transcripts"
+        ui_dir.mkdir(mode=0o700, parents=True)
+        ui_sid = "33333333-4444-5555-6666-777777777777"
+        ui_file = ui_dir / f"{ui_sid}.jsonl"
+        coord_src = self.tmp / "coord-src.jsonl"
+        worker_src = self.tmp / "worker-src.jsonl"
+        coord2_src = self.tmp / "coord2-src.jsonl"
+        coord_src.write_text(
+            json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "Audit my real estate sites"}) + "\n",
+            encoding="utf-8",
+        )
+        worker_src.write_text(
+            json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "Worker prompt that must never retitle pane"}) + "\n",
+            encoding="utf-8",
+        )
+        coord2_src.write_text(
+            json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "Second coordinator topic"}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Pin coordinator via statusLine, sync coordinator transcript.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-1", "agent_state": "working"},
+                tmux_session="ultraterm-matrix-4",
+                agy_pid=80001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0,
+            )
+        )
+        self.assertTrue(
+            ui_transcript_sync.sync_transcript(
+                ui_file=ui_file,
+                ui_session_id=ui_sid,
+                conversation_id="coord-1",
+                source_transcript=coord_src,
+                cwd="/tmp",
+                event_name="pre-invocation",
+                data_dir=self.data_dir,
+                owner_pid=80001,
+            )
+        )
+        before_content = ui_file.read_text(encoding="utf-8")
+        self.assertIn("Audit my real estate sites", before_content)
+
+        # Child/worker hook for a different conversationId is refused and does NOT rotate ui_file.
+        self.assertFalse(
+            ui_transcript_sync.sync_transcript(
+                ui_file=ui_file,
+                ui_session_id=ui_sid,
+                conversation_id="worker-1",
+                source_transcript=worker_src,
+                cwd="/tmp",
+                event_name="pre-invocation",
+                data_dir=self.data_dir,
+                owner_pid=80001,
+            )
+        )
+        self.assertEqual(ui_file.read_text(encoding="utf-8"), before_content)
+
+        # Real /new updates statusLine coordinator_id -> sync rotates cleanly to coord-2.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-2", "agent_state": "working"},
+                tmux_session="ultraterm-matrix-4",
+                agy_pid=80001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t0 + 10,
+            )
+        )
+        self.assertTrue(
+            ui_transcript_sync.sync_transcript(
+                ui_file=ui_file,
+                ui_session_id=ui_sid,
+                conversation_id="coord-2",
+                source_transcript=coord2_src,
+                cwd="/tmp",
+                event_name="pre-invocation",
+                data_dir=self.data_dir,
+                owner_pid=80001,
+            )
+        )
+        after_content = ui_file.read_text(encoding="utf-8")
+        self.assertIn("Second coordinator topic", after_content)
+        self.assertNotIn("Audit my real estate sites", after_content)
+
+    def test_statusline_cli_accepts_large_swarm_payload_above_256kib(self) -> None:
+        usage_out = self.tmp / "usage-large.json"
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("ULTRATERM_") and k not in ("TMUX", "TMUX_PANE")
+        }
+        env["HOME"] = str(self.tmp)
+        env["PLUGIN_DATA"] = str(self.data_dir)
+        big_brief = "brief " * 2500
+        payload = {
+            "conversation_id": "conv-large",
+            "agent_state": "idle",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.75, "reset_time": "2026-11-30T12:00:00Z"},
+            },
+            "subagents": [{"name": f"w-{i}", "role": big_brief, "status": "running"} for i in range(25)],
+        }
+        raw_payload = json.dumps(payload)
+        self.assertGreater(len(raw_payload.encode("utf-8")), 300 * 1024)
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(ROOT / "scripts/antigravity_statusline.py"),
+                "--output",
+                str(usage_out),
+                "--pane-dir",
+                str(self.panes_dir),
+            ],
+            input=raw_payload,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertTrue(usage_out.is_file())
+
+    def test_same_pid_and_same_slot_contention_plus_failed_publish_retry_and_recursion_guard(self) -> None:
+        # 1. Real contention: two processes racing on the SAME PID + SAME slot
+        #    (statusLine + hook writers contending on pid-71001.lock & out-ultraterm-matrix-4.lock).
+        sl_worker = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pane_activity
+panes_dir, data_dir = Path(sys.argv[2]), Path(sys.argv[3])
+t0 = 1_795_665_000
+for i in range(25):
+    assert pane_activity.record_statusline(
+        {"conversation_id": "coord-same", "agent_state": "working", "subagents": [{"status": "running"}]},
+        tmux_session="ultraterm-matrix-4", agy_pid=71001, panes_dir=panes_dir, data_dir=data_dir, now_seconds=t0 + i,
+    )
+"""
+        hook_worker = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pane_activity
+panes_dir, data_dir = Path(sys.argv[2]), Path(sys.argv[3])
+t0 = 1_795_665_000
+for i in range(25):
+    assert pane_activity.record_hook_event(
+        "pre-invocation",
+        {"conversationId": f"child-{i}"},
+        tmux_session="ultraterm-matrix-4", agy_pid=71001, panes_dir=panes_dir, data_dir=data_dir, now_seconds=t0 + i,
+    )
+"""
+        # Pin coordinator first so early hook iterations are never treated as unpinned.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-same", "agent_state": "idle"},
+                tmux_session="ultraterm-matrix-4",
+                agy_pid=71001,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=1_795_664_999,
+            )
+        )
+        p_sl = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", sl_worker, str(ROOT / "lib"), str(self.panes_dir), str(self.data_dir)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        p_hk = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", hook_worker, str(ROOT / "lib"), str(self.panes_dir), str(self.data_dir)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        o1, e1 = p_sl.communicate(timeout=30)
+        o2, e2 = p_hk.communicate(timeout=30)
+        self.assertEqual(p_sl.returncode, 0, f"sl failed: {o1} {e1}")
+        self.assertEqual(p_hk.returncode, 0, f"hk failed: {o2} {e2}")
+        priv = json.loads((self.data_dir / "pane-activity" / "pid-71001.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(priv["activeChildren"]), 25)
+        self.assertEqual(self._read_public("ultraterm-matrix-4")["activeSubagents"], 25)
+
+        # 2. Failed publish lock does NOT advance lastPublishedSession; next call retries cleanup.
+        t1 = 1_795_666_000
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-move", "subagents": [{"status": "running"}]},
+                tmux_session="ultraterm-matrix-5",
+                agy_pid=71002,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t1,
+            )
+        )
+        self.assertTrue((self.panes_dir / "ultraterm-matrix-5.json").exists())
+        out_lock = self.data_dir / "pane-activity" / "out-ultraterm-matrix-3.lock"
+        out_lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(out_lock, "wb") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with mock.patch.object(pane_activity, "LOCK_TIMEOUT_SECS", 0.04):
+                    ok = pane_activity.record_statusline(
+                        {"conversation_id": "coord-move", "subagents": [{"status": "running"}]},
+                        tmux_session="ultraterm-matrix-3",
+                        agy_pid=71002,
+                        panes_dir=self.panes_dir,
+                        data_dir=self.data_dir,
+                        now_seconds=t1 + 5,
+                    )
+                self.assertFalse(ok)
+            finally:
+                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+        priv_move = json.loads((self.data_dir / "pane-activity" / "pid-71002.json").read_text(encoding="utf-8"))
+        self.assertEqual(priv_move["lastPublishedSession"], "ultraterm-matrix-5")
+        self.assertTrue((self.panes_dir / "ultraterm-matrix-5.json").exists())
+
+        # Next call after lock releases succeeds, advances lastPublishedSession, and cleans old 5.json.
+        self.assertTrue(
+            pane_activity.record_statusline(
+                {"conversation_id": "coord-move", "subagents": [{"status": "running"}]},
+                tmux_session="ultraterm-matrix-3",
+                agy_pid=71002,
+                panes_dir=self.panes_dir,
+                data_dir=self.data_dir,
+                now_seconds=t1 + 10,
+            )
+        )
+        self.assertFalse((self.panes_dir / "ultraterm-matrix-5.json").exists())
+        self.assertEqual(self._read_public("ultraterm-matrix-3")["pid"], 71002)
+        priv_move2 = json.loads((self.data_dir / "pane-activity" / "pid-71002.json").read_text(encoding="utf-8"))
+        self.assertEqual(priv_move2["lastPublishedSession"], "ultraterm-matrix-3")
+
+        # 3. Deeply nested JSON (RecursionError) in private state fails closed cleanly.
+        deep_path = self.data_dir / "pane-activity" / "deep.json"
+        deep_path.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+        self.assertEqual(pane_activity._read_private_json(deep_path), {})
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -49,10 +50,13 @@ COMPLETED_RETENTION_SECS = 6 * 60 * 60
 LOCK_TIMEOUT_SECS = 0.5
 LOCK_RETRY_SECS = 0.02
 STALE_TMP_AGE_SECS = 60 * 60
+_TMP_PID_RE = re.compile(r"^\..+\.(\d+)\.\d+\.tmp$")
+_PID_STATE_RE = re.compile(r"^pid-(\d+)\.json$")
 SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "fish", "env", "timeout"})
 ALLOWED_AGENT_STATES = frozenset(
     {"idle", "working", "tool_use", "reviewing", "authenticating", "initializing", "error"}
 )
+_WAITING_SUBAGENT_STATES = frozenset({"waiting", "idle", "paused", "sleeping"})
 
 
 def default_panes_dir(home: Path | None = None) -> Path:
@@ -92,18 +96,66 @@ def _process_row(pid: int) -> tuple[int, str] | None:
     return int(parts[0]), os.path.basename(parts[1].strip())
 
 
-def _pane_pid_for_current_pane() -> int | None:
+def _pane_identity_for_current_pane() -> tuple[int, str] | None:
+    """Resolve live `(pane_pid, session_name)` from tmux in a single query.
+
+    Fails closed when tmux is unreachable or returns a non-UltraTerm / invalid
+    session name; falls back to `ULTRATERM_TMUX_SESSION` only when `pane_pid`
+    resolved cleanly and tmux returned an empty session name.
+    """
     pane = ut_common.resolve_pane()
     if not pane:
         return None
     res = ut_common.run(
-        ut_common.tmux_command("display-message", "-p", "-t", pane, "#{pane_pid}"),
+        ut_common.tmux_command("display-message", "-p", "-t", pane, "#{pane_pid}\t#{session_name}"),
         timeout=0.5,
     )
-    if not res or res.returncode != 0 or not res.stdout.strip().isdigit():
+    if not res or res.returncode != 0:
         return None
-    pid = int(res.stdout.strip())
-    return pid if pid > 1 else None
+    raw = res.stdout.strip("\r\n")
+    if not raw:
+        return None
+    parts = raw.split("\t", 1)
+    pid_str = parts[0].strip()
+    if not pid_str.isdigit():
+        return None
+    pid = int(pid_str)
+    if pid <= 1:
+        return None
+    live_session = parts[1].strip() if len(parts) > 1 else ""
+    if live_session:
+        if not valid_tmux_session(live_session):
+            return None
+        return pid, live_session
+    env_session = os.environ.get("ULTRATERM_TMUX_SESSION", "").strip()
+    if valid_tmux_session(env_session):
+        return pid, env_session
+    return None
+
+
+def _pane_pid_for_current_pane() -> int | None:
+    ident = _pane_identity_for_current_pane()
+    return ident[0] if ident is not None else None
+
+
+def _verify_pane_pid_ancestry(pane_pid: int) -> bool:
+    """Return True ONLY if this process's first non-shell ancestor IS `pane_pid`."""
+    if pane_pid <= 1:
+        return False
+    current = os.getppid()
+    for _ in range(8):
+        if current == pane_pid:
+            return True
+        if current <= 1:
+            return False
+        row = _process_row(current)
+        if row is None:
+            return False
+        ppid, comm = row
+        if comm not in SHELL_NAMES:
+            return False
+        current = ppid
+    return False
 
 
 def resolve_owned_pane_pid() -> int | None:
@@ -113,22 +165,47 @@ def resolve_owned_pane_pid() -> int | None:
     `ULTRATERM_TMUX_SESSION`) from overwriting or resetting the live pane's telemetry.
     """
     pane_pid = _pane_pid_for_current_pane()
-    if pane_pid is None:
+    if pane_pid is None or not _verify_pane_pid_ancestry(pane_pid):
         return None
-    current = os.getppid()
-    for _ in range(8):
-        if current == pane_pid:
-            return pane_pid
-        if current <= 1:
+    return pane_pid
+
+
+def resolve_owned_pane() -> tuple[int, str] | None:
+    """Return live `(pane_pid, tmux_session_name)` ONLY when this hook is directly owned by `pane_pid`."""
+    ident = _pane_identity_for_current_pane()
+    if ident is None:
+        return None
+    pane_pid, live_session = ident
+    if not _verify_pane_pid_ancestry(pane_pid):
+        return None
+    return pane_pid, live_session
+
+
+def _resolve_target(
+    tmux_session: str | None,
+    agy_pid: int | None,
+) -> tuple[int, str] | None:
+    """Resolve validated `(pid, live_session)` for public snapshot & PID-keyed private state."""
+    if tmux_session is None and agy_pid is None:
+        return resolve_owned_pane()
+    if tmux_session is not None:
+        session = tmux_session.strip()
+        if not valid_tmux_session(session):
             return None
-        row = _process_row(current)
-        if row is None:
+        pid = agy_pid if agy_pid is not None else resolve_owned_pane_pid()
+        if pid is None or isinstance(pid, bool) or pid <= 1:
             return None
-        ppid, comm = row
-        if comm not in SHELL_NAMES:
-            return None
-        current = ppid
-    return None
+        return int(pid), session
+    # agy_pid explicitly supplied (tests), tmux_session omitted: prefer live tmux session, else env.
+    if isinstance(agy_pid, bool) or agy_pid <= 1:
+        return None
+    ident = _pane_identity_for_current_pane()
+    if ident is not None:
+        return int(agy_pid), ident[1]
+    env_session = os.environ.get("ULTRATERM_TMUX_SESSION", "").strip()
+    if not valid_tmux_session(env_session):
+        return None
+    return int(agy_pid), env_session
 
 
 def _open_dir_nofollow(path: Path) -> int | None:
@@ -269,7 +346,12 @@ def sweep_dead_pane_files(panes_dir: Path, *, max_entries: int = 256) -> int:
 
 
 def sweep_stale_temp_files(directory: Path, *, now: float | None = None) -> None:
-    """Best-effort cleanup of own stale `.*.tmp` files older than STALE_TMP_AGE_SECS."""
+    """Best-effort cleanup of own stale `.*.tmp` files.
+
+    Reaps temp files immediately when the embedded writer PID in
+    `.<name>.<pid>.<ns>.tmp` is dead, and falls back to `STALE_TMP_AGE_SECS`
+    for any other `.*.tmp` filename.
+    """
     cutoff = (time.time() if now is None else now) - STALE_TMP_AGE_SECS
     try:
         with os.scandir(directory) as entries:
@@ -281,13 +363,87 @@ def sweep_stale_temp_files(directory: Path, *, now: float | None = None) -> None
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime < cutoff:
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                    continue
+                reap = st.st_mtime < cutoff
+                if not reap:
+                    m = _TMP_PID_RE.match(name)
+                    if m is not None:
+                        try:
+                            writer_pid = int(m.group(1))
+                        except ValueError:
+                            writer_pid = 0
+                        if writer_pid > 1 and _pid_is_dead(writer_pid):
+                            reap = True
+                if reap:
                     try:
                         os.unlink(entry.path)
                     except OSError:
                         pass
     except OSError:
         pass
+
+
+def _try_unlink_owned_regular(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        return False
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def sweep_dead_private_state(state_dir: Path, *, max_entries: int = 256) -> int:
+    """Remove own private state/lock files belonging to dead PIDs.
+
+    Never sweeps `out-*.lock` files by mtime (opening a lock does not update mtime,
+    so live slot locks would otherwise be unlinked while active; at most one 0-byte
+    lock file exists per slot).
+    """
+    removed = 0
+    try:
+        with os.scandir(state_dir) as entries:
+            count = 0
+            for entry in entries:
+                if count >= max_entries:
+                    break
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                count += 1
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                    continue
+                p = Path(entry.path)
+                m = _PID_STATE_RE.match(name)
+                if m is not None:
+                    pid = int(m.group(1))
+                    if _pid_is_dead(pid):
+                        lock_path = state_dir / f"pid-{pid}.lock"
+                        if _try_unlink_owned_regular(p):
+                            removed += 1
+                        if _try_unlink_owned_regular(lock_path):
+                            removed += 1
+                    continue
+                if name.endswith(".json") and st.st_size <= 64 * 1024:
+                    data = _read_private_json(p)
+                    raw_pid = data.get("pid")
+                    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and _pid_is_dead(raw_pid):
+                        if _try_unlink_owned_regular(p):
+                            removed += 1
+                        if _try_unlink_owned_regular(p.with_suffix(".lock")):
+                            removed += 1
+    except OSError:
+        pass
+    return removed
 
 
 def _write_json_atomic(target: Path, data: dict, *, trusted_root: Path | None = None) -> bool:
@@ -353,7 +509,7 @@ def _read_private_json(path: Path) -> dict:
             fd = -1
             parsed = json.loads(handle.read(64 * 1024 + 1).decode("utf-8", "replace"))
         return parsed if isinstance(parsed, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return {}
     finally:
         if fd >= 0:
@@ -408,6 +564,7 @@ def _fresh_state(pid: int) -> dict:
         "coordinatorHash": "",
         "coordinatorPinnedByStatusline": False,
         "lastUiCoord": "",
+        "lastPublishedSession": "",
         "activeChildren": {},
         "completedChildren": {},
         "statuslineActive": 0,
@@ -490,10 +647,120 @@ def _extract_statusline_subagent_counts(payload: dict) -> tuple[int, int]:
             continue
         status = str(item.get("status") or "").strip().lower()
         if status == "running":
-            running += 1
+            # Guard against any future CLI schema that carries a separate waiting/idle state.
+            sub_state = str(item.get("state") or "").strip().lower()
+            if sub_state not in _WAITING_SUBAGENT_STATES:
+                running += 1
         elif status in ("completed", "done", "finished", "failed", "cancelled", "canceled"):
             completed += 1
     return min(running, MAX_COUNT), min(completed, MAX_COUNT)
+
+
+def _load_pid_state(state_dir: Path, pid: int, session: str) -> dict:
+    """Load PID-keyed private state, transparently migrating a matching legacy `<session>.json`."""
+    state = _read_private_json(state_dir / f"pid-{pid}.json")
+    if state.get("pid") == pid:
+        return state
+    legacy = _read_private_json(state_dir / f"{session}.json")
+    if legacy.get("pid") == pid:
+        return legacy
+    return _fresh_state(pid)
+
+
+def _commit_last_published_session(
+    *,
+    state_dir: Path,
+    state_path: Path,
+    pid: int,
+    session: str,
+    trusted_data: Path | None,
+) -> None:
+    """Persist `lastPublishedSession` after public publish + old-slot cleanup succeed."""
+    with _state_lock(state_dir / f"pid-{pid}.lock", trusted_root=trusted_data) as locked:
+        if not locked:
+            return
+        state = _read_private_json(state_path)
+        if state.get("pid") != pid or state.get("lastPublishedSession") == session:
+            return
+        state["lastPublishedSession"] = session
+        _write_json_atomic(state_path, state, trusted_root=trusted_data)
+
+
+def _publish_public_snapshot(
+    *,
+    state_dir: Path,
+    state_path: Path,
+    out_dir: Path,
+    session: str,
+    prev_session: str,
+    pid: int,
+    public: dict,
+    trusted_data: Path | None,
+    trusted_out: Path | None,
+) -> bool:
+    """Write `panes/<session>.json` under `out-<session>.lock` and safely clean up a prior renumbered slot.
+
+    Caller MUST have released `pid-<pid>.lock` before calling this function so lock
+    acquisition order is strictly non-nested and deadlock-free. Only advances
+    `lastPublishedSession` after both the new write and any old-slot cleanup lock succeed.
+    """
+    out_path = out_dir / f"{session}.json"
+    with _state_lock(state_dir / f"out-{session}.lock", trusted_root=trusted_data) as locked:
+        if not locked:
+            return False
+        wrote = _write_json_atomic(out_path, public, trusted_root=trusted_out)
+    if not wrote:
+        return False
+    old_settled = True
+    if prev_session and prev_session != session and valid_tmux_session(prev_session):
+        old_out = out_dir / f"{prev_session}.json"
+        with _state_lock(state_dir / f"out-{prev_session}.lock", trusted_root=trusted_data) as locked:
+            if locked:
+                old_data = _read_private_json(old_out)
+                if old_data.get("pid") == pid:
+                    _try_unlink_owned_regular(old_out)
+            else:
+                old_settled = False
+    if old_settled and prev_session != session:
+        _commit_last_published_session(
+            state_dir=state_dir,
+            state_path=state_path,
+            pid=pid,
+            session=session,
+            trusted_data=trusted_data,
+        )
+    return True
+
+
+def is_known_child_conversation(
+    conv_id: str,
+    *,
+    agy_pid: int | None = None,
+    data_dir: Path | None = None,
+) -> bool:
+    """Return True when `conv_id` is provably a child conversation under a statusLine-pinned coordinator.
+
+    Used by `ui_transcript_sync.py` so a swarm worker or subagent hook running under the
+    same `agy` PID can never rotate `ULTRATERM_UI_TRANSCRIPT_FILE` away from the pane's
+    foreground coordinator (preserving the pane's UI transcript and sidebar session title).
+    """
+    if not isinstance(conv_id, str) or not conv_id.strip():
+        return False
+    conv_hash = _hash_conv_id(conv_id)
+    if not conv_hash:
+        return False
+    pid = agy_pid if agy_pid is not None else resolve_owned_pane_pid()
+    if pid is None or isinstance(pid, bool) or pid <= 1:
+        return False
+    root_data = data_dir or ut_common.plugin_data_dir()
+    state_dir = root_data / "pane-activity"
+    state = _read_private_json(state_dir / f"pid-{pid}.json")
+    if state.get("pid") != pid:
+        return False
+    if not bool(state.get("coordinatorPinnedByStatusline")):
+        return False
+    coord_hash = str(state.get("coordinatorHash") or "")
+    return bool(coord_hash) and conv_hash != coord_hash
 
 
 def record_statusline(
@@ -508,19 +775,16 @@ def record_statusline(
     """Update per-pane Antigravity activity from an official `agy` statusLine payload."""
     if not isinstance(payload, dict):
         return False
-    session = (tmux_session if tmux_session is not None else os.environ.get("ULTRATERM_TMUX_SESSION", "")).strip()
-    if not valid_tmux_session(session):
+    resolved = _resolve_target(tmux_session, agy_pid)
+    if resolved is None:
         return False
-    pid = agy_pid if agy_pid is not None else resolve_owned_pane_pid()
-    if pid is None or pid <= 1:
-        return False
+    pid, session = resolved
 
     now = int(time.time()) if now_seconds is None else int(now_seconds)
     root_data = data_dir or ut_common.plugin_data_dir()
     state_dir = root_data / "pane-activity"
-    state_path = state_dir / f"{session}.json"
+    state_path = state_dir / f"pid-{pid}.json"
     out_dir = panes_dir or default_panes_dir()
-    out_path = out_dir / f"{session}.json"
     trusted_data = root_data if data_dir is not None else None
     trusted_out = None if panes_dir is not None else Path.home()
 
@@ -532,12 +796,10 @@ def record_statusline(
     raw_state = str(payload.get("agent_state") or "").strip().lower()
     agent_state = raw_state if raw_state in ALLOWED_AGENT_STATES else "idle"
 
-    with _state_lock(state_dir / f"{session}.lock", trusted_root=trusted_data) as locked:
+    with _state_lock(state_dir / f"pid-{pid}.lock", trusted_root=trusted_data) as locked:
         if not locked:
             return False
-        state = _read_private_json(state_path)
-        if state.get("pid") != pid:
-            state = _fresh_state(pid)
+        state = _load_pid_state(state_dir, pid, session)
         active_children, completed_children = _prune_state_maps(state, now)
 
         if coord_hash:
@@ -558,11 +820,23 @@ def record_statusline(
         state["statuslineAt"] = now
         state["taskCount"] = task_count
         state["agentState"] = agent_state
+        prev_session = str(state.get("lastPublishedSession") or "")
 
         if not _write_json_atomic(state_path, state, trusted_root=trusted_data):
             return False
         public = _build_public_snapshot(state, source=STATUSLINE_SOURCE, now=now)
-        return _write_json_atomic(out_path, public, trusted_root=trusted_out)
+
+    return _publish_public_snapshot(
+        state_dir=state_dir,
+        state_path=state_path,
+        out_dir=out_dir,
+        session=session,
+        prev_session=prev_session,
+        pid=pid,
+        public=public,
+        trusted_data=trusted_data,
+        trusted_out=trusted_out,
+    )
 
 
 def record_hook_event(
@@ -578,41 +852,37 @@ def record_hook_event(
     """Update per-pane Antigravity child-conversation leases from official `hooks.json` events."""
     if not isinstance(payload, dict):
         return False
-    session = (tmux_session if tmux_session is not None else os.environ.get("ULTRATERM_TMUX_SESSION", "")).strip()
-    if not valid_tmux_session(session):
-        return False
     conv_id = payload.get("conversationId")
     if not isinstance(conv_id, str) or not conv_id.strip():
         return False
     conv_hash = _hash_conv_id(conv_id)
     if not conv_hash:
         return False
-    pid = agy_pid if agy_pid is not None else resolve_owned_pane_pid()
-    if pid is None or pid <= 1:
+    resolved = _resolve_target(tmux_session, agy_pid)
+    if resolved is None:
         return False
+    pid, session = resolved
 
     now = int(time.time()) if now_seconds is None else int(now_seconds)
     root_data = data_dir or ut_common.plugin_data_dir()
     state_dir = root_data / "pane-activity"
-    state_path = state_dir / f"{session}.json"
+    state_path = state_dir / f"pid-{pid}.json"
     out_dir = panes_dir or default_panes_dir()
-    out_path = out_dir / f"{session}.json"
     trusted_data = root_data if data_dir is not None else None
     trusted_out = None if panes_dir is not None else Path.home()
 
     tool_call = payload.get("toolCall")
     tool_name = str(tool_call.get("name") or "") if isinstance(tool_call, dict) else ""
 
-    with _state_lock(state_dir / f"{session}.lock", trusted_root=trusted_data) as locked:
+    with _state_lock(state_dir / f"pid-{pid}.lock", trusted_root=trusted_data) as locked:
         if not locked:
             return False
-        state = _read_private_json(state_path)
-        if state.get("pid") != pid:
-            state = _fresh_state(pid)
+        state = _load_pid_state(state_dir, pid, session)
         active_children, completed_children = _prune_state_maps(state, now)
 
         if event == "session-start":
             sweep_dead_pane_files(out_dir)
+            sweep_dead_private_state(state_dir)
 
         coord_hash = str(state.get("coordinatorHash") or "")
         pinned_by_statusline = bool(state.get("coordinatorPinnedByStatusline"))
@@ -648,15 +918,15 @@ def record_hook_event(
                 active_children.pop(coord_hash, None)
                 completed_children.pop(coord_hash, None)
 
+        prev_session = str(state.get("lastPublishedSession") or "")
+
         # Fail closed when no coordinator has been pinned yet: never count an unpinned
         # conversation (which may be the coordinator after a mid-session upgrade) as a child.
         if not coord_hash:
             if not _write_json_atomic(state_path, state, trusted_root=trusted_data):
                 return False
             public = _build_public_snapshot(state, source=HOOK_SOURCE, now=now)
-            return _write_json_atomic(out_path, public, trusted_root=trusted_out)
-
-        if conv_hash == coord_hash:
+        elif conv_hash == coord_hash:
             if event in ("pre-invocation", "post-tool"):
                 state["agentState"] = "working"
             elif event == "stop":
@@ -664,28 +934,38 @@ def record_hook_event(
             if not _write_json_atomic(state_path, state, trusted_root=trusted_data):
                 return False
             public = _build_public_snapshot(state, source=HOOK_SOURCE, now=now)
-            return _write_json_atomic(out_path, public, trusted_root=trusted_out)
-
-        # Child conversation (native /swarm worker or invoke_subagent child).
-        if event == "stop" or (event == "post-tool" and tool_name == "swarm_wait"):
-            was_active = active_children.pop(conv_hash, None) is not None
-            if was_active:
-                completed_children[conv_hash] = now
-                sl_active = _clamp_count(state.get("statuslineActive"), 0)
-                if sl_active > 0:
-                    state["statuslineActive"] = max(len(active_children), sl_active - 1)
-                _prune_state_maps(state, now)
-        elif event == "post-invocation":
-            # Refresh-only: never resurrect a child lease that already ended via swarm_wait or Stop.
-            if conv_hash in active_children:
+        else:
+            # Child conversation (native /swarm worker or invoke_subagent child).
+            if event == "stop" or (event == "post-tool" and tool_name == "swarm_wait"):
+                was_active = active_children.pop(conv_hash, None) is not None
+                if was_active:
+                    completed_children[conv_hash] = now
+                    sl_active = _clamp_count(state.get("statuslineActive"), 0)
+                    if sl_active > 0:
+                        state["statuslineActive"] = max(len(active_children), sl_active - 1)
+                    _prune_state_maps(state, now)
+            elif event == "post-invocation":
+                # Refresh-only: never resurrect a child lease that already ended via swarm_wait or Stop.
+                if conv_hash in active_children:
+                    active_children[conv_hash] = now
+            elif event in ("session-start", "pre-invocation", "post-tool"):
                 active_children[conv_hash] = now
-        elif event in ("session-start", "pre-invocation", "post-tool"):
-            active_children[conv_hash] = now
-            completed_children.pop(conv_hash, None)
-            if len(active_children) > MAX_TRACKED_CHILDREN:
-                _prune_state_maps(state, now)
+                completed_children.pop(conv_hash, None)
+                if len(active_children) > MAX_TRACKED_CHILDREN:
+                    _prune_state_maps(state, now)
 
-        if not _write_json_atomic(state_path, state, trusted_root=trusted_data):
-            return False
-        public = _build_public_snapshot(state, source=HOOK_SOURCE, now=now)
-        return _write_json_atomic(out_path, public, trusted_root=trusted_out)
+            if not _write_json_atomic(state_path, state, trusted_root=trusted_data):
+                return False
+            public = _build_public_snapshot(state, source=HOOK_SOURCE, now=now)
+
+    return _publish_public_snapshot(
+        state_dir=state_dir,
+        state_path=state_path,
+        out_dir=out_dir,
+        session=session,
+        prev_session=prev_session,
+        pid=pid,
+        public=public,
+        trusted_data=trusted_data,
+        trusted_out=trusted_out,
+    )

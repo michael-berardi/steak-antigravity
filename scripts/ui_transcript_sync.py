@@ -209,7 +209,7 @@ def state_file_for(session_id: str, data_dir: Path | None = None) -> Path:
 def load_state(path: Path) -> dict:
     try:
         parsed = json.loads(path.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return {}
     if not isinstance(parsed, dict):
         sys.stderr.write(f"[steak-antigravity] ignored non-object state file {path}\n")
@@ -470,14 +470,27 @@ def sync_transcript(
     cwd: str,
     event_name: str,
     data_dir: Path | None = None,
+    owner_pid: int | None = None,
 ) -> bool:
     ok, reason = validate_ui_target(ui_file, ui_session_id)
     if not ok:
         sys.stderr.write(f"[steak-antigravity] UI transcript target rejected: {reason}\n")
         return False
 
+    resolved_pid = owner_pid if owner_pid is not None else pane_activity.resolve_owned_pane_pid()
+    if (
+        conversation_id
+        and resolved_pid is not None
+        and pane_activity.is_known_child_conversation(
+            conversation_id,
+            agy_pid=resolved_pid,
+            data_dir=data_dir,
+        )
+    ):
+        return False
+
     sf = state_file_for(ui_session_id, data_dir)
-    owner_pid = pane_activity.resolve_owned_pane_pid()
+    owner_pid = resolved_pid
     with file_lock(sf.with_suffix(".lock")):
         state = load_state(sf)
         prev_conv = state.get("conversationId") or ""
