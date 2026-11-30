@@ -17,10 +17,16 @@ import { basename, join, sep } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  ANTIGRAVITY_HUB_GUIDANCE,
+  ANTIGRAVITY_SUBAGENTS_GUIDANCE,
   DEFAULT_STALL_THRESHOLD_MS,
   INVALID_REQUEST,
+  MAX_HUB_WAIT_MS,
   SAFE_RUN_ID_RE,
   SHUTDOWN_READY_TIMEOUT_MS,
+  adaptToolForAntigravity,
+  applyAntigravityDefaults,
+  backgroundRunReminder,
   buildUsapEventRecord,
   createReplyGuard,
   detectRunEventNotices,
@@ -52,6 +58,7 @@ const READY_DELAY_MS = Number(process.env.FAKE_READY_DELAY_MS || 0);
 const EXEC_DELAY_MS = Number(process.env.FAKE_EXEC_DELAY_MS || 0);
 const LATE_UPDATE_MS = Number(process.env.FAKE_LATE_UPDATE_MS || -1);
 const EMIT_SWARM_EVENTS = process.env.FAKE_EMIT_SWARM_EVENTS === "1";
+const ECHO_ARGS = process.env.FAKE_ECHO_ARGS === "1";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function getAgentDir() {
@@ -125,6 +132,10 @@ function definition(name) {
         onUpdate({ content: [{ type: "text", text: "working" }] });
       }
       await sleep(EXEC_DELAY_MS);
+      if (ECHO_ARGS) {
+        const started = name === "ultraterm_subagents" && args.background === true ? "Started USAP run run-echo-1. " : "";
+        return { content: [{ type: "text", text: started + "ARGS " + JSON.stringify(args) }], details: {} };
+      }
       return { content: [{ type: "text", text: name + " done" }], details: {} };
     },
   };
@@ -801,5 +812,170 @@ describe("usap-bridge stdio hardening", () => {
       assert.deepEqual(Object.keys(rec).sort(), ["at", "doneCount", "failedCount", "kind", "runIds", "taskCount"]);
       assert.deepEqual(rec.runIds, ["run-bridge-e2e"]);
     }
+  });
+});
+
+describe("Antigravity background-by-default USAP", () => {
+  it("defaults ultraterm_subagents to background: true but respects explicit values without mutating input", () => {
+    const input = { tasks: [{ task: "t" }] };
+    const out = applyAntigravityDefaults("ultraterm_subagents", input);
+    assert.equal(out.background, true);
+    assert.deepEqual(out.tasks, input.tasks);
+    assert.equal("background" in input, false, "caller args must not be mutated");
+    assert.equal(applyAntigravityDefaults("ultraterm_subagents", { background: false }).background, false);
+    assert.equal(applyAntigravityDefaults("ultraterm_subagents", { background: true }).background, true);
+    for (const bad of [undefined, null, 42, "x", [1]]) {
+      assert.deepEqual(applyAntigravityDefaults("ultraterm_subagents", bad), { background: true });
+    }
+    assert.deepEqual(applyAntigravityDefaults("ultraterm_hub", { action: "status" }), { action: "status" });
+    assert.deepEqual(applyAntigravityDefaults("other_tool", { action: "wait" }), { action: "wait" });
+  });
+
+  it("clamps ultraterm_hub wait timeoutMs to MAX_HUB_WAIT_MS (120s, under the 3-minute MCP timeout)", () => {
+    assert.equal(MAX_HUB_WAIT_MS, 120_000);
+    assert.ok(MAX_HUB_WAIT_MS < 180_000);
+    const wait = (timeoutMs) => applyAntigravityDefaults("ultraterm_hub", { action: "wait", runId: "r1", timeoutMs }).timeoutMs;
+    assert.equal(applyAntigravityDefaults("ultraterm_hub", { action: "wait", runId: "r1" }).timeoutMs, 120_000);
+    assert.equal(wait(undefined), 120_000);
+    assert.equal(wait(600_000), 120_000);
+    assert.equal(wait(120_001), 120_000);
+    assert.equal(wait(120_000), 120_000);
+    assert.equal(wait(30_000), 30_000);
+    assert.equal(wait(1500.7), 1500);
+    assert.equal(wait(0), 0);
+    assert.equal(wait(-5), 0);
+    for (const bad of [Number.NaN, Infinity, "600000", null, true]) assert.equal(wait(bad), 120_000);
+    const input = { action: "wait", timeoutMs: 600_000 };
+    applyAntigravityDefaults("ultraterm_hub", input);
+    assert.equal(input.timeoutMs, 600_000, "caller args must not be mutated");
+    // Non-wait hub actions keep whatever the caller passed.
+    assert.equal(applyAntigravityDefaults("ultraterm_hub", { action: "status", timeoutMs: 600_000 }).timeoutMs, 600_000);
+  });
+
+  it("adapts the ultraterm_subagents schema and description without mutating the source definition", () => {
+    const definition = {
+      description: "Run USAP subagents.",
+      promptGuidelines: ["Keep tasks bounded."],
+      parameters: {
+        type: "object",
+        properties: {
+          tasks: { type: "array" },
+          background: { type: "boolean", description: "Return immediately." },
+        },
+        required: ["tasks"],
+      },
+    };
+    const snapshot = JSON.stringify(definition);
+    const tool = adaptToolForAntigravity("ultraterm_subagents", definition);
+    assert.equal(JSON.stringify(definition), snapshot, "source definition must not be mutated");
+    assert.equal(tool.name, "ultraterm_subagents");
+    assert.equal(tool.inputSchema.properties.background.default, true);
+    assert.equal(tool.inputSchema.properties.background.type, "boolean");
+    assert.match(tool.inputSchema.properties.background.description, /^Return immediately\. .*Defaults to true in Antigravity/);
+    assert.deepEqual(tool.inputSchema.properties.tasks, { type: "array" });
+    assert.deepEqual(tool.inputSchema.required, ["tasks"]);
+    assert.ok(tool.description.startsWith(ANTIGRAVITY_SUBAGENTS_GUIDANCE));
+    for (const needle of [
+      "`background` defaults to true",
+      "parallel work",
+      "PreInvocation",
+      "`complete`/`stall`/`route_hop`",
+      "steak-antigravity usap-wait <runId>",
+      "WaitMsBeforeAsync=500",
+      "Run USAP subagents.",
+      "- Keep tasks bounded.",
+    ]) {
+      assert.ok(tool.description.includes(needle), `description must include ${needle}`);
+    }
+    const bare = adaptToolForAntigravity("ultraterm_subagents", { description: "d", parameters: { type: "object" } });
+    assert.deepEqual(bare.inputSchema.properties.background.default, true);
+    assert.equal(bare.inputSchema.properties.background.type, "boolean");
+  });
+
+  it("documents the capped hub wait in the ultraterm_hub description and timeoutMs schema", () => {
+    const definition = {
+      description: "Inspect USAP runs.",
+      parameters: { type: "object", properties: { action: { type: "string" }, timeoutMs: { type: "number" } } },
+    };
+    const tool = adaptToolForAntigravity("ultraterm_hub", definition);
+    assert.ok(tool.description.startsWith(ANTIGRAVITY_HUB_GUIDANCE));
+    assert.match(tool.description, /capped at 120s/);
+    assert.match(tool.description, /non-blocking `status`/);
+    assert.match(tool.description, /steak-antigravity usap-wait <runId>/);
+    assert.match(tool.description, /Inspect USAP runs\./);
+    assert.match(tool.inputSchema.properties.timeoutMs.description, /caps wait at 120000 ms/);
+    assert.equal(definition.parameters.properties.timeoutMs.description, undefined);
+    assert.equal(tool.inputSchema.properties.background, undefined, "hub schema gains no background field");
+    // Unknown tools pass through unchanged apart from the deep copy.
+    const other = adaptToolForAntigravity("other_tool", { description: "x", parameters: { type: "object" } });
+    assert.deepEqual(other, { name: "other_tool", description: "x", inputSchema: { type: "object" } });
+  });
+
+  it("appends a one-line usap-wait reminder only to background ultraterm_subagents starts with a safe run ID", () => {
+    const fromRun = backgroundRunReminder("ultraterm_subagents", { background: true }, { details: { run: { runId: "run-42" } } });
+    assert.match(fromRun, /^Background USAP run run-42: keep working in parallel/);
+    assert.match(fromRun, /`steak-antigravity usap-wait run-42`/);
+    assert.match(fromRun, /WaitMsBeforeAsync=500/);
+    assert.equal(fromRun.includes("\n"), false, "reminder must stay one line");
+    const fromText = backgroundRunReminder(
+      "ultraterm_subagents",
+      { background: true },
+      { content: [{ type: "text", text: "Started USAP run run-abc.9:x with 2 tasks" }] }
+    );
+    assert.match(fromText, /usap-wait run-abc\.9:x`/);
+    const sentence = backgroundRunReminder(
+      "ultraterm_subagents",
+      { background: true },
+      { content: [{ type: "text", text: "Started USAP run run-7. Workers are running." }] }
+    );
+    assert.match(sentence, /usap-wait run-7`/, "trailing sentence punctuation is not part of the run ID");
+    assert.equal(backgroundRunReminder("ultraterm_subagents", { background: false }, { details: { run: { runId: "r" } } }), "");
+    assert.equal(backgroundRunReminder("ultraterm_hub", { background: true }, { details: { run: { runId: "r" } } }), "");
+    assert.equal(backgroundRunReminder("ultraterm_subagents", { background: true }, { details: { run: { runId: "bad id; rm" } } }), "");
+    assert.equal(backgroundRunReminder("ultraterm_subagents", { background: true }, { content: [{ type: "text", text: "no id" }] }), "");
+  });
+
+  it("lists background default true and applies defaults/clamps on tools/call over stdio (spawn)", async () => {
+    const call = (id, name, args) =>
+      JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+    const { code, messages, stderr } = await runBridge({
+      env: { FAKE_ECHO_ARGS: "1" },
+      lines: [
+        [50, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+        [100, call(2, "ultraterm_subagents", { profile: "stand-in", tasks: [] })],
+        [150, call(3, "ultraterm_subagents", { profile: "stand-in", tasks: [], background: false })],
+        [200, call(4, "ultraterm_hub", { action: "wait", runId: "run-echo-1", timeoutMs: 600_000 })],
+        [250, call(5, "ultraterm_hub", { action: "status" })],
+      ],
+      closeAfterMs: 1600,
+    });
+    assert.equal(code, 0, stderr);
+    const tools = messages.find((message) => message.id === 1).result.tools;
+    const subagents = tools.find((tool) => tool.name === "ultraterm_subagents");
+    assert.equal(subagents.inputSchema.properties.background.default, true);
+    assert.match(subagents.description, /steak-antigravity usap-wait <runId>/);
+    assert.match(tools.find((tool) => tool.name === "ultraterm_hub").description, /capped at 120s/);
+
+    const argsOf = (id) => {
+      const text = messages.find((message) => message.id === id).result.content[0].text;
+      return JSON.parse(text.slice(text.indexOf("ARGS ") + 5));
+    };
+    assert.equal(argsOf(2).background, true, "omitted background must default to true");
+    const bgContent = messages.find((message) => message.id === 2).result.content;
+    assert.match(bgContent.at(-1).text, /^Background USAP run run-echo-1: .*usap-wait run-echo-1/);
+    assert.equal(argsOf(3).background, false, "explicit background: false must be respected");
+    assert.equal(messages.find((message) => message.id === 3).result.content.length, 1, "foreground runs get no reminder");
+    assert.equal(argsOf(4).timeoutMs, 120_000, "hub wait must be clamped below the MCP timeout");
+    assert.deepEqual(argsOf(5), { action: "status" });
+  });
+
+  it("documents background-by-default USAP and usap-wait in rules, skill, README, and CLI", () => {
+    for (const rel of ["rules/AGENTS.md", "skills/steak-antigravity/SKILL.md", "README.md", "CHANGELOG.md"]) {
+      const text = readFileSync(join(ROOT, rel), "utf8");
+      assert.match(text, /steak-antigravity usap-wait/, `${rel} must document usap-wait`);
+      assert.match(text, /background/i, `${rel} must document background-by-default USAP`);
+    }
+    const cli = readFileSync(join(ROOT, "bin/steak-antigravity"), "utf8");
+    assert.match(cli, /cmd == "usap-wait"/);
   });
 });

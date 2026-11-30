@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2 - 2026-11-30
+
+- Run USAP subagents in the background by default in Antigravity (`lib/usap-bridge.mjs`):
+  - Antigravity hard-cancels MCP tool calls after ~3 minutes, which aborted foreground USAP waves mid-flight and blocked the parent. `applyAntigravityDefaults()` now defaults `ultraterm_subagents` to `background: true` on `tools/call` (explicit `background: false`/`true` is respected) and clamps `ultraterm_hub` `wait` `timeoutMs` to `MAX_HUB_WAIT_MS` (120 s, also the default).
+  - `adaptToolForAntigravity()` advertises `background.default: true` in the `tools/list` schema and adds concise guidance: keep doing parallel work, rely on `PreInvocation` `complete`/`stall`/`route_hop` pointers, and when idle run `steak-antigravity usap-wait <runId>` as an async shell command (`WaitMsBeforeAsync=500`); the hub description documents the 120 s wait cap and prefers non-blocking `status`.
+  - Background starts with a known safe run ID get a one-line `usap-wait <runId>` reminder.
+- Add `steak-antigravity usap-wait <runId> [--timeout <seconds>] [--events-file <path>]` (`scripts/usap_wait.py`): resolves the session's `usap-events/<pid>.jsonl` via the `PreInvocation` ancestor-PID walk with owner, private-directory and no-symlink checks (`O_NOFOLLOW`), scans existing lines first so an already-completed run returns at once, then polls every 0.5 s. Exits `0` with `USAP complete: <runId> (...)` or on a new `USAP stall: <runId> (...)`, `124` on timeout (default 1800 s), and `2` on an invalid run ID or unsafe/unknown events file. Prints only run IDs and counts, never worker output.
+- Document background-by-default USAP, parallel parent work, `PreInvocation` pointers and `usap-wait` in `rules/AGENTS.md`, the skill, and the README.
+- Add tests for the defaults, the hub wait clamp, the schema/description adapter, the reminder, the stdio bridge (`test/steak-antigravity.test.mjs`) and the waiter (`test/test_usap_wait.py`).
+
 ## 0.5.1 - 2026-11-30
 
 - Fix per-pane Antigravity subagent activity collisions after UltraTerm slot renumbering (`lib/pane_activity.py`, `scripts/antigravity_statusline.py`, `scripts/ui_transcript_sync.py`):

@@ -26,6 +26,15 @@ and `skills/`).
   progress updates, and `tools/call` run snapshots. `delegation_guard.py` steers
   `invoke_subagent` to USAP inside UltraTerm while leaving explicit Antigravity `/swarm`
   tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) completely unblocked.
+- **Background-by-default USAP & reactive wakeup**: `ultraterm_subagents` defaults to
+  `background: true` (explicit `background: false` is respected) so no USAP call hits
+  Antigravity's ~3-minute MCP tool timeout and you can keep doing parallel work while
+  workers run; `ultraterm_hub wait` is capped at 120s. `PreInvocation` surfaces
+  `complete` / `stall` / `route_hop` pointers on your next step. When idle, run
+  `steak-antigravity usap-wait <runId>` as an async shell command
+  (`WaitMsBeforeAsync=500`): it exits `0` with `USAP complete: <runId> (...)` or
+  `USAP stall: <runId> (...)` (a run that already finished is reported at once) and
+  `124` on `--timeout` (default 1800s). Then inspect with `ultraterm_hub status`.
 - **UTP & pane identity (`ut-identity`, `utp`)**: Resolves this pane's live
   tmux session and terminal UUID (`utp list`), checks inbox receipts, and sends
   verified peer messages (`utp message --to N --expected-id UUID "..."`).
@@ -57,6 +66,7 @@ and `skills/`).
 ```sh
 steak-antigravity doctor       # Verify plugin, USAP runtime, UTP, Retex, skills, UI Mode, auto-resume
 steak-antigravity auto-resume  # Show or cancel pending post-reset quota auto-resume timers
+steak-antigravity usap-wait <runId> [--timeout 1800]  # Async wakeup when a background USAP run completes or stalls
 steak-antigravity install      # Register steak-antigravity and shared skills in ~/.gemini/config
 steak-antigravity status       # Show current pane identity, active runtimes, and wiring
 ut-identity            # Print live UltraTerm tmux/terminal identity

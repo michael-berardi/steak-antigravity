@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Steak Antigravity CLI: doctor, install, uninstall, status, update, identity, version."""
+"""Steak Antigravity CLI: doctor, install, uninstall, status, update, usap-wait, identity, version."""
 from __future__ import annotations
 
 import json
@@ -379,6 +379,16 @@ def cmd_auto_resume(args: list[str]) -> int:
     return 2
 
 
+def cmd_usap_wait(args: list[str]) -> int:
+    """Wait for a background USAP run to complete or stall (scripts/usap_wait.py)."""
+    scripts = str(ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import usap_wait
+
+    return usap_wait.main(args)
+
+
 def run(cmd: str, args: list[str]) -> int:
     if cmd in ("-v", "--version", "version"):
         print(version())
@@ -393,11 +403,15 @@ def run(cmd: str, args: list[str]) -> int:
         return cmd_auto_resume(args)
     if cmd == "update":
         return cmd_update(args)
+    if cmd == "usap-wait":
+        return cmd_usap_wait(args)
     if cmd == "identity":
         print(json.dumps(ut_common.terminal_identity(), indent=2))
         return 0
     print(
-        "Usage: steak-antigravity <doctor|status|auto-resume|update|install|uninstall|identity|version>",
+        "Usage: steak-antigravity <doctor|status|auto-resume|update|usap-wait|install|uninstall|identity|version>\n"
+        "  usap-wait <runId> [--timeout <seconds>] [--events-file <path>]  wait for a background USAP run "
+        "to complete or stall (exit 0; 124 on timeout)",
         file=sys.stderr,
     )
     return 2
@@ -406,7 +420,8 @@ def run(cmd: str, args: list[str]) -> int:
 def main() -> None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     code = run(cmd, sys.argv[2:])
-    if cmd not in ("install", "uninstall", "update"):
+    # usap-wait runs as an async agent shell command: keep its output to the run result.
+    if cmd not in ("install", "uninstall", "update", "usap-wait"):
         try:
             update_check.after_command(ROOT)
         except Exception:
