@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.5 - 2026-12-01
+
+### Fixed
+- Call `modelRegistry.refresh()` during USAP bridge startup (non-fatal on error) so dynamic-catalog extensions such as Steak Pi's `agy` provider populate their authenticated models before the first `ultraterm_subagents` dispatch.
+
 ## 0.5.4 - 2026-12-01
 
 ### Added
