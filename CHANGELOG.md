@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.3 - 2026-11-30
+
+- **Steak Pi session parity hooks (`lib/parity.py`, `scripts/session_start.py`, `scripts/ui_transcript_sync.py`, `scripts/write_requires_read.py`, `hooks.json`):**
+  - Inject the UltraTerm memory pack (`retex memory context`, 4 s timeout, 8000 budget, with the propose-a-lesson rule) and Steak Pi work/file rules at `SessionStart` (env opt-outs under `STEAK_ANTIGRAVITY_*` and `STEAK_PI_*`).
+  - Raise the `SessionStart` shared-rules cap from 48 KB characters to 96 KB on a UTF-8 byte boundary with a visible truncation notice and stderr warning.
+  - Add `write-requires-read` (`PreToolUse` on write/edit tools + `PostToolUse` read tracking in bounded 7-day-swept per-conversation state) so overwriting an existing unread file is refused with a named reason.
+  - Add the delegation nudge on `PreInvocation` after 40 consecutive non-USAP tool calls (reset on USAP or `/swarm` use) and inject the fresh, changed USAP route-availability line from `<data>/usap-route-notice/<pid>.json`.
+  - Ship `skills/ultraterm-subagent-protocol/SKILL.md` adapted for Antigravity's MCP surface and 3-minute tool deadline.
+- **USAP bridge hardening & runtime alignment (`lib/usap-bridge.mjs`, `lib/ut_common.py`, `scripts/usap_mcp.py`, `bin/steak-antigravity`):**
+  - Enforce a hard ~150 s deadline on every `tools/call` (covering cold start) so calls never hit Antigravity's 3-minute MCP cancellation; clamp `ultraterm_hub` `wait` to remaining budget; honor explicit `background: false` as a bounded foreground wait that returns the live `runId` without cancelling the wave; consume late results/rejections cleanly while preserving event pointers.
+  - Validate `ultraterm_subagents` and `ultraterm_hub` arguments against their published tool schemas before execution, turning malformed calls into named corrective errors (`MissingTasks`, `MissingRunId`, `InvalidHubAction`, `UnknownArgument`) with valid actions read at runtime.
+  - Resolve the Pi SDK and Steak Pi package from the managed `~/.ultraterm/bin/steak-pi` launcher (validated inside `~/.ultraterm/runtime`, owned, no symlinks) with fallback to `active-pi.json` and `STEAK_ANTIGRAVITY_PI_SDK` override; surface `PiRuntimeMismatch` in `doctor`.
+  - Detect stale long-lived bridges (`usap-bridges/<pid>.json`, mtime-cached `plugin.json` check) in `doctor` (`StaleBridge`) and append a one-line notice on tool results after an upgrade without restarting anything automatically.
+  - Publish Steak Pi's `USAP route availability` line from the hosted extension's `before_agent_start` hook to `usap-route-notice/<parentPid>.json` (atomic `0600`/`0700`, 2 KB cap, refreshed at start, after USAP calls, and every 5 minutes, removed on exit).
+- **Update check cache (`lib/update_check.py`):**
+  - Refresh the daily cache early (once per installed version) when cached `latest` lags behind the installed version, record the installed version after a successful update, and report `latest: max(cached, installed)` plus `checkedAt` and `stale` in `doctor`.
+- Document all new local state files (`parity/`, `usap-route-notice/`, `usap-bridges/`) in `PRIVACY.md` and add comprehensive unit/stdio/installer test coverage (`test/test_parity.py`, `test/usap-bridge-deadline.test.mjs`, `test/test_bridge_runtime.py`, `test/test_update_check.py`).
+
 ## 0.5.2 - 2026-11-30
 
 - Run USAP subagents in the background by default in Antigravity (`lib/usap-bridge.mjs`):
