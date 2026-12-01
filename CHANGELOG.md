@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4 - 2026-12-01
+
+### Added
+- Load Steak Pi's `extensions/agy/index.ts` alongside `extensions/ultraterm-subagents.ts` in the USAP bridge when present so Antigravity panes can dispatch `agy/<model>` and `harness: "agy"` USAP subagents directly through Steak Pi's ACP bridge.
+- Document `agy/<model>` / `harness: "agy"` USAP dispatch and `requireImages: true` visual-review routing in `skills/ultraterm-subagent-protocol/SKILL.md`.
+
 ## 0.5.3 - 2026-11-30
 
 - **Steak Pi session parity hooks (`lib/parity.py`, `scripts/session_start.py`, `scripts/ui_transcript_sync.py`, `scripts/write_requires_read.py`, `hooks.json`):**

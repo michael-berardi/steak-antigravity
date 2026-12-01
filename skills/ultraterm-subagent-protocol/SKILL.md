@@ -121,7 +121,11 @@ in your first tool turn without pre-reading child-owned files.
   Reviewer-only waves need none. `model` and `profile` are mutually exclusive.
 - `model`, `profile` and `harness` are **run-level**: every task of one dispatch shares the
   route. Split work that needs different routes into separate runs (separate
-  `ultraterm_subagents` calls).
+  `ultraterm_subagents` calls). When Steak Pi provides the `agy` extension, `agy/<model>`
+  routes and `harness: "agy"` (using the operator's `agyDefaults` or an explicit `model`) run
+  through the signed-in Antigravity CLI's ACP bridge with Pi's guarded `ownedPaths`,
+  `readPaths`, relay steering, checkpoints, and worktree isolation (use `requireImages: true`
+  for visual/screenshot reviews so they stay on a vision-capable reviewer).
 - Route availability: the plugin injects the bridge's route availability notice on your next
   step when it changes (each route `up`, `COOLING until <time>`, `HELD BACK`, `UNAVAILABLE` or
   `NOT ALLOWED`, then the next usable route). Never pin a route that notice marks anything but
