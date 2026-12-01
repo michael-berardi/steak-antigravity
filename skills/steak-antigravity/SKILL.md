@@ -4,7 +4,8 @@ description: >-
   How Antigravity CLI (agy) cooperates with UltraTerm, Steak Pi, Steak DSH,
   and Claude Code — pane identity, shared operator rules, shared skills, Retex
   recall, ut-todo progress, UTP inbox messages and receipts, USAP delegation,
-  verify-after-edit, owned paths, finish guard, and UI Mode transcript sync.
+  verify-after-edit, owned paths, write-requires-read, work rules, UltraTerm memory,
+  delegation nudge, finish guard, and UI Mode transcript sync.
 ---
 
 # Steak Antigravity workflow
@@ -35,6 +36,20 @@ and `skills/`).
   (`WaitMsBeforeAsync=500`): it exits `0` with `USAP complete: <runId> (...)` or
   `USAP stall: <runId> (...)` (a run that already finished is reported at once) and
   `124` on `--timeout` (default 1800s). Then inspect with `ultraterm_hub status`.
+  The full contract is the `ultraterm-subagent-protocol` skill shipped with this plugin.
+- **Delegation nudge & route notice (`PostToolUse` / `PreInvocation`)**: after 40 tool calls in
+  a row without a USAP dispatch (`ultraterm_subagents` / `ultraterm_hub` via `call_mcp_tool`, or
+  native swarm use), one `[USAP]` reminder arrives on your next step and re-arms after another
+  40 (`STEAK_ANTIGRAVITY_DELEGATION_NUDGE=off`). A fresh (under 15 minutes), changed route
+  availability notice from the USAP bridge is injected the same way.
+- **Work rules & UltraTerm memory (`SessionStart`)**: Steak Pi's work rules and file rule
+  (`STEAK_ANTIGRAVITY_WORK_RULES=off|..._TEXT|..._BRIEF=1`, or the `STEAK_PI_` names), plus the
+  `retex memory context` pack in `<ultraterm-memory>` with the propose-a-lesson rule when the
+  UltraTerm memory vault and `retex` exist (`STEAK_ANTIGRAVITY_MEMORY=off`).
+- **Write-requires-read (`PreToolUse` hook)**: refuses `write_file` / `write_to_file` over an
+  existing file not read, written or edited in this conversation (`read_file`, `view_file`, or a
+  successful `cat`/`head`/`tail`/... shell command count as reads); new files are always allowed
+  (`STEAK_ANTIGRAVITY_WRITE_GUARD=off` or `STEAK_PI_WRITE_GUARD=off`).
 - **UTP & pane identity (`ut-identity`, `utp`)**: Resolves this pane's live
   tmux session and terminal UUID (`utp list`), checks inbox receipts, and sends
   verified peer messages (`utp message --to N --expected-id UUID "..."`).
@@ -58,7 +73,8 @@ and `skills/`).
 - **UI Mode transcript publisher (`ultraterm.transcript/1`)**: Incrementally
   translates Antigravity's `transcript.jsonl` into `ULTRATERM_UI_TRANSCRIPT_FILE`
   so UltraTerm UI Mode renders live conversation, tool calls, and turn endings.
-- **Shared rules & skills**: Injects `~/.pi/agent/AGENTS.md` on `SessionStart`
+- **Shared rules & skills**: Injects `~/.pi/agent/AGENTS.md` on `SessionStart` (up to
+  96 KB, cut on a UTF-8 boundary with a visible `rules truncated` line naming the file)
   and pairs with `~/.gemini/config/skills.json` pointing to `~/.config/agents/skills`.
 
 ## Commands

@@ -10,6 +10,9 @@ Implements the exact UltraTerm UI transcript contract:
   tool calls, tool outputs) into append-only Pi session JSONL rows with monotonic
   unique `id` and `parentId` links and `stopReason: "stop"` on turn end.
 - Also drains unread USAP completion notices on PreInvocation.
+- Steak Pi parity (lib/parity.py): PostToolUse records files read/written and counts tool calls
+  without a USAP dispatch; PreInvocation injects the bridge's route availability notice (fresh and
+  changed) and, once per threshold, the delegation nudge.
 """
 from __future__ import annotations
 
@@ -32,6 +35,14 @@ sys.path.insert(0, str(ROOT / "lib"))
 import auto_resume  # noqa: E402
 import pane_activity  # noqa: E402
 import ut_common  # noqa: E402
+
+try:
+    import parity  # noqa: E402
+except Exception as _parity_exc:  # optional helper: its absence must never break transcript sync
+    parity = None
+    _PARITY_IMPORT_ERROR = str(_parity_exc)
+else:
+    _PARITY_IMPORT_ERROR = ""
 
 MAX_TEXT_CHUNK = 16_000
 MAX_ARG_CHUNK = 2_000
@@ -699,14 +710,29 @@ def publisher_is_pane_process() -> bool:
     return False
 
 
+_ANCESTOR_CACHE: dict[int, list[int]] = {}
+ANCESTOR_WALK_BUDGET_SECONDS = 2.0
+
+
 def _ancestor_pids(max_depth: int = 16) -> list[int]:
+    """Ancestor PIDs nearest first; walked once per hook process and bounded to ~2 s of `ps` calls."""
+    cached = _ANCESTOR_CACHE.get(max_depth)
+    if cached is not None:
+        return list(cached)
     pids: list[int] = []
     ppid = os.getppid()
     if ppid > 1:
         pids.append(ppid)
     current = ppid if ppid > 1 else os.getpid()
+    deadline = time.monotonic() + ANCESTOR_WALK_BUDGET_SECONDS
     for _ in range(max_depth):
-        res = ut_common.run(["ps", "-o", "ppid=", "-p", str(current)], timeout=1.0)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.stderr.write(
+                f"[steak-antigravity] ancestor PID walk stopped after {ANCESTOR_WALK_BUDGET_SECONDS:g}s at {len(pids)} levels\n"
+            )
+            break
+        res = ut_common.run(["ps", "-o", "ppid=", "-p", str(current)], timeout=min(1.0, remaining))
         if not res or res.returncode != 0 or not res.stdout.strip().isdigit():
             break
         parent = int(res.stdout.strip())
@@ -714,6 +740,7 @@ def _ancestor_pids(max_depth: int = 16) -> list[int]:
             break
         pids.append(parent)
         current = parent
+    _ANCESTOR_CACHE[max_depth] = list(pids)
     return pids
 
 
@@ -885,6 +912,53 @@ def format_usap_notice_message(notices: list[dict]) -> str:
     )
 
 
+def read_route_notice(data_dir: Path | None = None) -> str | None:
+    """Fresh bridge route notice for the nearest ancestor `agy` PID (same ancestor walk and
+    owner/no-symlink checks as the usap-events reader)."""
+    if parity is None:
+        return None
+    return parity.read_route_notice(data_dir or ut_common.plugin_data_dir(), _ancestor_pids)
+
+
+def _is_child_conversation(conversation_id: str) -> bool:
+    try:
+        return pane_activity.is_known_child_conversation(conversation_id)
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] child-conversation check failed: {exc}\n")
+        return False
+
+
+def parity_post_tool(payload: dict) -> None:
+    if parity is None:
+        sys.stderr.write(
+            f"[steak-antigravity] lib/parity.py unavailable ({_PARITY_IMPORT_ERROR}); read tracking and delegation nudge skipped\n"
+        )
+        return
+    try:
+        parity.record_post_tool(payload)
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] read tracking / delegation counter failed on post-tool: {exc}\n")
+
+
+def parity_pre_invocation(conversation_id: str) -> list[str]:
+    if parity is None:
+        sys.stderr.write(
+            f"[steak-antigravity] lib/parity.py unavailable ({_PARITY_IMPORT_ERROR}); route notice and delegation nudge skipped\n"
+        )
+        return []
+    if not conversation_id:
+        return []
+    try:
+        return parity.pre_invocation_messages(
+            conversation_id,
+            route_notice=read_route_notice,
+            is_child_conversation=_is_child_conversation,
+        )
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] route notice / delegation nudge failed on pre-invocation: {exc}\n")
+        return []
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--event", default="sync")
@@ -914,6 +988,9 @@ def main() -> None:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             sys.stderr.write(f"[steak-antigravity] UI transcript sync failed: {exc}\n")
 
+    if args.event == "post-tool":
+        parity_post_tool(payload)
+
     if args.event == "pre-invocation":
         conv_id = str(payload.get("conversationId") or "")
         if conv_id:
@@ -925,25 +1002,12 @@ def main() -> None:
         for note in drain_verify_failures(conversation_id=conv_id):
             steps.append({"systemMessage": {"systemMessage": note}})
         notices = drain_usap_notices()
-        if steps and not notices:
-            print(json.dumps({"injectSteps": steps, "terminationBehavior": ""}))
-            return
         if notices:
-            print(
-                json.dumps(
-                    {
-                        "injectSteps": steps
-                        + [
-                            {
-                                "systemMessage": {
-                                    "systemMessage": format_usap_notice_message(notices)
-                                }
-                            }
-                        ],
-                        "terminationBehavior": "",
-                    }
-                )
-            )
+            steps.append({"systemMessage": {"systemMessage": format_usap_notice_message(notices)}})
+        for message in parity_pre_invocation(conv_id):
+            steps.append({"systemMessage": {"systemMessage": message}})
+        if steps:
+            print(json.dumps({"injectSteps": steps, "terminationBehavior": ""}))
             return
 
     if args.event in ("pre-invocation", "post-invocation"):

@@ -4,6 +4,7 @@
 - Initializes UltraTerm UI Mode transcript header when ULTRATERM_UI_TRANSCRIPT_FILE is set.
 - Injects operator's shared ~/.pi/agent/AGENTS.md (when present) so Antigravity
   follows the exact same rules as Pi, Steak Pi, and Claude Code.
+- Injects Steak Pi's work rules and file rule, and the UltraTerm memory pack (lib/parity.py).
 - Injects live UltraTerm pane/terminal identity summary.
 """
 from __future__ import annotations
@@ -23,7 +24,64 @@ import pane_activity  # noqa: E402
 import ut_common  # noqa: E402
 import ui_transcript_sync  # noqa: E402
 
-MAX_RULES_BYTES = 48_000
+try:
+    import parity  # noqa: E402
+except Exception as _parity_exc:  # an optional helper must never break the session
+    parity = None
+    sys.stderr.write(
+        f"[steak-antigravity] lib/parity.py unavailable ({_parity_exc}); work rules and UltraTerm memory skipped\n"
+    )
+
+MAX_RULES_BYTES = 96_000
+
+
+def utf8_cut(data: bytes, limit: int) -> int:
+    """Largest prefix length <= limit that does not split a UTF-8 character."""
+    if len(data) <= limit:
+        return len(data)
+    cut = limit
+    # data[cut] is the first excluded byte; a continuation byte there means the cut splits a character.
+    while cut > 0 and limit - cut < 4 and (data[cut] & 0xC0) == 0x80:
+        cut -= 1
+    return cut
+
+
+def read_rules(path: Path, max_bytes: int = MAX_RULES_BYTES) -> str:
+    """Operator rules, cut on a UTF-8 boundary at max_bytes with a visible truncation line."""
+    with open(path, "rb") as handle:
+        total = os.fstat(handle.fileno()).st_size
+        data = handle.read(max_bytes + 1)
+    total = max(total, len(data))
+    if len(data) <= max_bytes:
+        return data.decode("utf-8", errors="replace")
+    shown = utf8_cut(data, max_bytes)
+    notice = f"[steak-antigravity] rules truncated: {shown} of {total} bytes shown; read {path} for the rest"
+    sys.stderr.write(notice + "\n")
+    return data[:shown].decode("utf-8", errors="replace") + "\n\n" + notice
+
+
+def parity_steps(cwd: str) -> list[dict]:
+    """Work rules + file rule, then the UltraTerm memory pack; each part fails open on its own."""
+    if parity is None:
+        return []
+    steps: list[dict] = []
+    try:
+        parity.sweep_stale_state()
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] parity state sweep failed at session start: {exc}\n")
+    try:
+        rules = parity.session_rules_message()
+        if rules:
+            steps.append({"systemMessage": {"systemMessage": rules}})
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] work rules skipped at session start: {exc}\n")
+    try:
+        memory = parity.memory_message(cwd)
+        if memory:
+            steps.append({"systemMessage": {"systemMessage": memory}})
+    except Exception as exc:
+        sys.stderr.write(f"[steak-antigravity] UltraTerm memory skipped at session start: {exc}\n")
+    return steps
 
 
 def main() -> None:
@@ -57,7 +115,7 @@ def main() -> None:
     agents_md = ut_common.PI_AGENT_DIR / "AGENTS.md"
     if agents_md.is_file():
         try:
-            text = agents_md.read_text(encoding="utf-8", errors="replace")[:MAX_RULES_BYTES]
+            text = read_rules(agents_md)
             inject_steps.append(
                 {
                     "systemMessage": {
@@ -67,8 +125,10 @@ def main() -> None:
                     }
                 }
             )
-        except OSError:
-            pass
+        except OSError as exc:
+            sys.stderr.write(f"[steak-antigravity] shared operator rules unreadable ({agents_md}): {exc}\n")
+
+    inject_steps.extend(parity_steps(cwd))
 
     identity = ut_common.terminal_identity()
     if identity.get("terminalId"):

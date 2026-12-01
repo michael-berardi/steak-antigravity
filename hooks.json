@@ -33,6 +33,11 @@
             "type": "command",
             "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/owned_paths_guard.py\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/write_requires_read.py\"",
+            "timeout": 5
           }
         ]
       },

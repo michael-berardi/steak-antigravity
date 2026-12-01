@@ -74,6 +74,22 @@ git archive --format=tar HEAD -- \
   ':(exclude)scripts/test-install.sh' \
   | tar -x -C "$STAGE/bundle" || die "git archive export failed"
 
+# Every runtime file the hooks, MCP bridge and skills need must be in the bundle (a file left
+# uncommitted would silently drop out of `git archive`).
+for required in \
+  hooks.json mcp_config.json plugin.json bin/steak-antigravity rules/AGENTS.md \
+  lib/ut_common.py lib/parity.py lib/pane_activity.py lib/auto_resume.py lib/coordinator_claims.py \
+  scripts/session_start.py scripts/ui_transcript_sync.py scripts/stop_hook.py \
+  scripts/owned_paths_guard.py scripts/write_requires_read.py scripts/delegation_guard.py \
+  scripts/verify_after_edit.py scripts/usap_mcp.py \
+  skills/steak-antigravity/SKILL.md skills/ultraterm-subagent-protocol/SKILL.md; do
+  [ -f "$STAGE/bundle/$required" ] || die "bundle is missing $required (commit it first)"
+done
+# Every script hooks.json runs must ship.
+for hook_script in $(sed -n 's|.*}/\(scripts/[A-Za-z0-9_]*\.py\).*|\1|p' "$STAGE/bundle/hooks.json" | sort -u); do
+  [ -f "$STAGE/bundle/$hook_script" ] || die "hooks.json runs $hook_script, which is not in the bundle"
+done
+
 printf '%s\n' "$PKG_VERSION" > "$STAGE/bundle/VERSION"
 printf '%s\n' "$COMMIT" > "$STAGE/bundle/COMMIT"
 

@@ -40,6 +40,17 @@ if tar -tzf "$DIST/steak-antigravity.tar.gz" | grep -Eq '^(\./)?(test/|scripts/b
 fi
 pass "archive v$VERSION ($COMMIT) unpacks cleanly with 0 symlinks, 0 node_modules, VERSION + COMMIT"
 
+# 0a. Hook, parity and skill files the plugin needs are in the archive, and every hooks.json script ships.
+REQUIRED_FILES="hooks.json lib/parity.py scripts/session_start.py scripts/ui_transcript_sync.py scripts/write_requires_read.py scripts/owned_paths_guard.py skills/steak-antigravity/SKILL.md skills/ultraterm-subagent-protocol/SKILL.md"
+for f in $REQUIRED_FILES; do
+  [ -f "$WORK/inspect/$f" ] || fail "archive missing $f"
+done
+for hook_script in $(sed -n 's|.*}/\(scripts/[A-Za-z0-9_]*\.py\).*|\1|p' "$WORK/inspect/hooks.json" | sort -u); do
+  [ -f "$WORK/inspect/$hook_script" ] || fail "hooks.json runs $hook_script, which is not in the archive"
+done
+grep -q '^name: ultraterm-subagent-protocol$' "$WORK/inspect/skills/ultraterm-subagent-protocol/SKILL.md" || fail "USAP skill frontmatter name missing"
+pass "archive ships lib/parity.py, scripts/write_requires_read.py, skills/ultraterm-subagent-protocol/SKILL.md and every hooks.json script"
+
 # 0b. build-release.sh refuses repo subdirs (e.g. lib) and non-empty unrelated folders.
 if ./scripts/build-release.sh lib >"$WORK/last.log" 2>&1; then fail "build-release accepted lib"; fi
 [ -f lib/usap-bridge.mjs ] || fail "build-release damaged lib"
@@ -86,6 +97,9 @@ grep -q '"/other/plugins"' "$H2/.gemini/config/plugins.json" || fail "existing p
 grep -q 'antigravity_statusline.py' "$H2/.gemini/antigravity-cli/settings.json" || fail "statusLine not wired"
 grep -q '"theme": "dark"' "$H2/.gemini/antigravity-cli/settings.json" || fail "existing settings.json key lost"
 no_staging_leftovers "$H2/.local/share" || fail "install left staging folder"
+for f in $REQUIRED_FILES; do
+  [ -f "$T2/$f" ] || fail "installed plugin missing $f"
+done
 pass "full install wires Antigravity, preserves user configs, creates CLI symlink, leaves no staging dirs"
 
 # 3. Idempotent upgrade in place.
