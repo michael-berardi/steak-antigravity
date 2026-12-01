@@ -2,11 +2,56 @@
 """Launch the Steak Antigravity USAP stdio MCP bridge with the active Pi SDK and Steak Pi."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
 import uuid
 from pathlib import Path
+
+
+def serve_disabled_mcp() -> None:
+    """Minimal stdio MCP responder with zero tools when hosted inside a Pi/Steak Pi ACP parent.
+
+    Steak Pi already exposes its own loopback `pi-tools` MCP server (including `pi_ultraterm_subagents`
+    and `pi_ultraterm_hub`). Exposing a duplicate nested USAP bridge here causes permission prompts for
+    external MCP calls and runs subagents hidden inside `agy acp` where the host UI cannot see them.
+    """
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict) or "id" not in msg or msg.get("id") is None:
+            continue
+        req_id = msg["id"]
+        method = msg.get("method")
+        if method == "initialize":
+            proto = (msg.get("params") or {}).get("protocolVersion") or "2024-11-05"
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": proto,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "steak-antigravity-usap", "version": "disabled-under-acp-host"},
+                },
+            }
+        elif method == "tools/list":
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": []}}
+        elif method == "ping":
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        else:
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": "USAP bridge disabled under Steak Pi ACP host; use pi-tools"},
+            }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +97,9 @@ def resolve_workspace_cwd() -> str | None:
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1" or os.environ.get("STEAK_ANTIGRAVITY_DISABLE_USAP") == "1":
+        serve_disabled_mcp()
+        return
     data_dir = ut_common.plugin_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     ok_dir, dir_reason = ut_common.verify_private_dir(data_dir)

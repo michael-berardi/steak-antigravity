@@ -85,6 +85,9 @@ def parity_steps(cwd: str) -> list[dict]:
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        print(json.dumps({"injectSteps": []}))
+        return
     payload = ut_common.read_hook_stdin()
     try:
         pane_activity.record_hook_event("session-start", payload)

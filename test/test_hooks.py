@@ -1127,6 +1127,57 @@ class TestDelegationGuardReadiness(unittest.TestCase):
             )
             self.assertIn(json.loads(res.stdout)["decision"], ("allow", "deny"))
 
+    def test_steak_pi_acp_host_disables_duplicate_usap_mcp_and_hooks(self) -> None:
+        env = {**os.environ, "STEAK_PI_ACP_HOST": "1", "PATH": "/nonexistent"}
+        # usap_mcp.py serves an empty tool list without needing node or Pi SDK
+        mcp_req = (
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+            + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            + "\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts/usap_mcp.py")],
+            input=mcp_req,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        lines = [json.loads(line) for line in res.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["id"], 1)
+        self.assertEqual(lines[1]["result"], {"tools": []})
+
+        # Hooks short-circuit cleanly under STEAK_PI_ACP_HOST=1
+        ss = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts/session_start.py")],
+            input="{}",
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(json.loads(ss.stdout), {"injectSteps": []})
+        dg = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts/delegation_guard.py")],
+            input=json.dumps({"toolCall": {"name": "invoke_subagent", "args": {}}}),
+            text=True,
+            capture_output=True,
+            env={**env, "ULTRATERM_TMUX_SESSION": "ultraterm-matrix-9"},
+            check=True,
+        )
+        self.assertEqual(json.loads(dg.stdout), {"decision": "allow"})
+        st = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts/stop_hook.py")],
+            input="{}",
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(json.loads(st.stdout), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ Runs after `owned_paths_guard.py` on the same matcher; neither affects the other
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -25,6 +26,9 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        print(json.dumps({"decision": "allow"}))
+        return
     decision = {"decision": "allow"}
     try:
         import parity

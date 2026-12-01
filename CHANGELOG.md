@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6 - 2026-12-01
+
+### Fixed
+- Suppress the nested `steak-antigravity` USAP MCP bridge and duplicate lifecycle hooks whenever `STEAK_PI_ACP_HOST=1` is set (when `agy acp` is hosted inside Steak Pi as a model provider). Steak Pi already hosts USAP natively over its loopback `pi-tools` MCP bridge, so disabling the nested copy eliminates spurious `"Allow agy to MCP Tool ultraterm_hub?"` prompts, ensures subagents stay visible in Steak Pi's UI, and removes redundant Node/hook startup overhead per ACP session.
+
 ## 0.5.5 - 2026-12-01
 
 ### Fixed

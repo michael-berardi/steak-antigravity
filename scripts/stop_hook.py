@@ -182,6 +182,9 @@ def count_open_todos(conversation_id: str, cwd: str = "") -> list[str]:
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        print("{}")
+        return
     payload = ut_common.read_hook_stdin()
     try:
         pane_activity.record_hook_event("stop", payload)

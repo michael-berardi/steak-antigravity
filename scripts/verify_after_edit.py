@@ -175,6 +175,9 @@ def queue_failure_note(state_dir: Path, conv_id: str, message: str) -> None:
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        print("{}")
+        return
     payload = ut_common.read_hook_stdin()
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name", "")).lower()

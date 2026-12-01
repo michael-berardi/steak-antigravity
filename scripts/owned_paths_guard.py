@@ -30,6 +30,9 @@ def is_within(target: Path, allowed: Path) -> bool:
 
 
 def main() -> None:
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        print(json.dumps({"decision": "allow"}))
+        return
     raw_owned = os.environ.get("STEAK_ANTIGRAVITY_OWNED_PATHS", "").strip()
     if not raw_owned:
         print(json.dumps({"decision": "allow"}))

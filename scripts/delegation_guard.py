@@ -53,7 +53,7 @@ def evaluate(
     env: Mapping[str, str],
     runtime_ready: bool,
 ) -> dict[str, str]:
-    if env.get("STEAK_ANTIGRAVITY_ALLOW_NATIVE_SUBAGENTS") == "1":
+    if env.get("STEAK_PI_ACP_HOST") == "1" or env.get("STEAK_ANTIGRAVITY_ALLOW_NATIVE_SUBAGENTS") == "1":
         return {"decision": "allow"}
 
     safe_payload = payload if isinstance(payload, Mapping) else {}

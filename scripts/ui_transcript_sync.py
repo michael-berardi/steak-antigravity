@@ -964,6 +964,13 @@ def main() -> None:
     parser.add_argument("--event", default="sync")
     args = parser.parse_args()
 
+    if os.environ.get("STEAK_PI_ACP_HOST") == "1":
+        if args.event in ("pre-invocation", "post-invocation"):
+            print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        else:
+            print("{}")
+        return
+
     payload = ut_common.read_hook_stdin()
     try:
         pane_activity.record_hook_event(args.event, payload)
