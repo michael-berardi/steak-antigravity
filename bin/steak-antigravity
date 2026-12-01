@@ -315,15 +315,49 @@ def cmd_uninstall() -> int:
     return 0
 
 
+def runtime_warnings(sdk: dict, bridges: list[dict]) -> list[str]:
+    """Named doctor warnings for the Pi runtime choice and USAP bridges left on old code."""
+    warnings = []
+    if sdk.get("mismatch"):
+        warnings.append(
+            f"PiRuntimeMismatch: ~/.ultraterm/runtime/active-pi.json names {sdk.get('activeRuntime')} but "
+            f"~/.ultraterm/bin/steak-pi runs {sdk.get('launcherRuntime')}; the USAP bridge follows the launcher "
+            f"({sdk.get('source') or 'no usable runtime'})"
+        )
+    for error in sdk.get("errors") or []:
+        warnings.append(error)
+    for bridge in bridges:
+        if bridge.get("stale"):
+            parent = f" (agy pid {bridge['parentPid']})" if bridge.get("parentPid") else ""
+            warnings.append(
+                f"StaleBridge: USAP bridge pid {bridge['pid']}{parent} runs steak-antigravity {bridge['version']} "
+                f"but {bridge['installedVersion']} is installed; run /new or relaunch that agy pane to load it"
+            )
+    return warnings
+
+
 def cmd_doctor() -> int:
     identity = ut_common.terminal_identity()
+    sdk = ut_common.resolve_pi_sdk()
+    steak = ut_common.resolve_steak_pi()
+    bridges = ut_common.live_usap_bridges()
     checks = {
         "version": version(),
         "pluginRoot": str(ROOT),
         "agyBinary": shutil.which("agy"),
         "nodeBinary": shutil.which("node"),
-        "piSdk": str(ut_common.pi_sdk_entry()) if ut_common.pi_sdk_entry() else None,
-        "steakPiRoot": str(ut_common.steak_pi_root()) if ut_common.steak_pi_root() else None,
+        "piSdk": str(sdk["entry"]) if sdk["entry"] else None,
+        "piSdkSource": sdk["source"],
+        "piSdkVersion": sdk["version"],
+        "piRuntime": {
+            "launcher": sdk["launcherRuntime"],
+            "activePiJson": sdk["activeRuntime"],
+            "mismatch": sdk["mismatch"],
+        },
+        "steakPiRoot": str(steak["root"]) if steak["root"] else None,
+        "steakPiSource": steak["source"],
+        "steakPiVersion": steak["version"],
+        "usapBridges": bridges,
         "utpBinary": str(ut_common.UTP) if os.access(ut_common.UTP, os.X_OK) else None,
         "retexBinary": ut_common.retex_binary(),
         "sharedAgentsMd": (ut_common.PI_AGENT_DIR / "AGENTS.md").is_file(),
@@ -353,6 +387,10 @@ def cmd_doctor() -> int:
         problems.append(f"stale MCP cache from the old plugin name: {checks['legacyMcpCache']} (run `steak-antigravity install`)")
     for problem in problems:
         print(f"steak-antigravity doctor: {problem}", file=sys.stderr)
+    # Warnings name a cause and its fix but do not change the exit status: the bridge still
+    # works (on the launcher's runtime, or on old code until the pane is relaunched).
+    for warning in runtime_warnings(sdk, bridges) + [f"SteakPi: {error}" for error in steak["errors"]]:
+        print(f"steak-antigravity doctor: warning: {warning}", file=sys.stderr)
     ok = bool(checks["nodeBinary"] and checks["piSdk"] and checks["steakPiRoot"] and checks["pluginsJsonConfigured"])
     return 0 if ok and not problems else 1
 

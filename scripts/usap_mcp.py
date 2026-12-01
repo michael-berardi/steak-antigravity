@@ -60,17 +60,24 @@ def main() -> None:
         sys.exit(1)
     raw_node = shutil.which("node")
     node = os.path.realpath(raw_node) if raw_node else None
-    sdk = ut_common.pi_sdk_entry()
-    steak = ut_common.steak_pi_root()
+    sdk_info = ut_common.resolve_pi_sdk()
+    sdk = sdk_info["entry"]
+    steak_info = ut_common.resolve_steak_pi()
+    steak = steak_info["root"]
     unavailable = ROOT / "lib/mcp-unavailable.mjs"
     workspace_cwd = resolve_workspace_cwd()
+    if sdk and sdk_info["mismatch"]:
+        sys.stderr.write(
+            f"[steak-antigravity-usap] PiRuntimeMismatch: active-pi.json names {sdk_info['activeRuntime']}; "
+            f"using {sdk_info['runtime'] or sdk_info['source']} from the {sdk_info['source']}\n"
+        )
 
     reason = (
         "node is not on PATH"
         if not node
-        else "no active Pi runtime (~/.ultraterm/runtime/active-pi.json)"
+        else "; ".join(sdk_info["errors"]) or "NoPiRuntime: no Pi runtime found"
         if not sdk
-        else "Steak Pi package not found"
+        else "; ".join(steak_info["errors"]) or "SteakPiNotFound: Steak Pi package not found"
         if not steak
         else "WorkspaceCwdUnknown: no workspace cwd available (set STEAK_ANTIGRAVITY_WORKSPACE_CWD or run inside an UltraTerm pane)"
         if not workspace_cwd

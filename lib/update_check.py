@@ -107,7 +107,8 @@ def _write_json(path: Path, data: dict) -> bool:
 
 
 def read_state() -> dict:
-    """The one cache file: checkedAt, latest, error, noticeVersion/noticeAt, autoTried/autoError."""
+    """The one cache file: checkedAt, latest, error, checkedFor (the installed version an early
+    check or a completed update was recorded for), noticeVersion/noticeAt, autoTried/autoError."""
     return _read_json(state_path()) or {}
 
 
@@ -293,16 +294,46 @@ def disabled_reason() -> str:
     return ""
 
 
-def _due(state: dict, now: int) -> bool:
+def _behind_installed(state: dict, current: str) -> bool:
+    """The cached `latest` is older than the version installed here."""
+    cur = parse_version(current)
+    cached = parse_version(state.get("latest"))
+    return bool(cur and cached and cached < cur)
+
+
+def _daily_due(state: dict, now: int) -> bool:
     checked = state.get("checkedAt")
     return not isinstance(checked, int) or not 0 <= now - checked < DAY
 
 
+def _due(state: dict, now: int, current: str = "") -> bool:
+    """Due once a day, and once early for each installed version the cache lags behind
+    (installed by hand, brew, npm or git) so `latest` never reads older than what runs."""
+    if _daily_due(state, now):
+        return True
+    return _behind_installed(state, current) and state.get("checkedFor") != current
+
+
+def remember_installed(version: str) -> bool:
+    """After a successful update: the installed version is at least the latest release."""
+    if not parse_version(version):
+        return False
+    state = read_state()
+    if is_newer(version, state.get("latest")) or not parse_version(state.get("latest")):
+        state["latest"] = version
+    state["checkedFor"] = version
+    return write_state(state)
+
+
 def start_background_check(state: dict, now: int, root: Path = ROOT) -> bool:
     """Claim today's check in the cache, then run it in a detached low-priority process."""
-    if not _due(state, now):
+    current = current_version(root)
+    if not _due(state, now, current):
         return False
+    early = not _daily_due(state, now)
     state.update(checkedAt=now, error="the check started but did not finish")
+    if early:
+        state["checkedFor"] = current  # at most one early check per installed version
     if not write_state(state):
         return False
     if os.name == "nt":
@@ -512,6 +543,9 @@ def run_background(root: Path = ROOT) -> int:
         write_state(state)
         ok, output = install(str(latest), root, capture=True)
         _log(f"auto-update {current} -> {latest} {'installed' if ok else 'failed'}: {output}")
+        if ok:
+            installed = current_version(root)
+            remember_installed(installed if parse_version(installed) else str(latest))
         state = read_state()
         state["autoError"] = None if ok else (output[-300:] or "install failed")
         write_state(state)
@@ -631,6 +665,8 @@ def _update(current: str, root: Path) -> int:
     if not ok:
         print(f"{TOOL} update failed: {output}\n{current} is still installed.", file=sys.stderr)
         return 1
+    installed = current_version(root)
+    remember_installed(installed if parse_version(installed) else latest)
     print(f"Installed {TOOL} {latest}. New agy sessions use it.")
     cfg = settings()
     if interactive and cfg.get("autoInstall") is not True and cfg.get("autoAsked") is not True:
@@ -638,13 +674,22 @@ def _update(current: str, root: Path) -> int:
     return 0
 
 
-def status_summary(root: Path = ROOT) -> dict:
+def status_summary(root: Path = ROOT, now: int | None = None) -> dict:
+    """`latest` is never older than the installed version: max(cached, installed).
+    `stale` says the cached record is past its daily refresh or behind this install."""
     state, cfg, reason = read_state(), settings(), disabled_reason()
+    stamp = int(time.time() if now is None else now)
+    current = current_version(root)
+    cached = state.get("latest") if parse_version(state.get("latest")) else None
+    latest = current if is_newer(current, cached) or (cached is None and parse_version(current)) else cached
+    checked = state.get("checkedAt") if isinstance(state.get("checkedAt"), int) else None
     return {
         "checks": f"off ({reason})" if reason else "on",
         "autoInstall": cfg.get("autoInstall") is True,
         "skipVersion": cfg.get("skipVersion"),
-        "latest": state.get("latest"),
+        "latest": latest,
+        "checkedAt": checked,
+        "stale": _daily_due(state, stamp) or _behind_installed(state, current),
         "lastCheckError": state.get("error"),
         "lastAutoInstallError": state.get("autoError"),
         "rollbackAvailable": _rollback_copy(root) is not None,

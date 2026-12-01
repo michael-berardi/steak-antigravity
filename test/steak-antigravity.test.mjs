@@ -963,8 +963,14 @@ describe("Antigravity background-by-default USAP", () => {
     assert.equal(argsOf(2).background, true, "omitted background must default to true");
     const bgContent = messages.find((message) => message.id === 2).result.content;
     assert.match(bgContent.at(-1).text, /^Background USAP run run-echo-1: .*usap-wait run-echo-1/);
-    assert.equal(argsOf(3).background, false, "explicit background: false must be respected");
-    assert.equal(messages.find((message) => message.id === 3).result.content.length, 1, "foreground runs get no reminder");
+    // Explicit background: false is honoured as a bounded wait: dispatched in the background,
+    // then waited on within the call budget; the stand-in reports no run state, so the reply
+    // says the run is still going instead of blocking past Antigravity's MCP timeout.
+    assert.equal(argsOf(3).background, true, "background: false dispatches in the background, then waits");
+    const fgContent = messages.find((message) => message.id === 3).result.content;
+    assert.equal(messages.find((message) => message.id === 3).result.isError, false);
+    assert.ok(!fgContent.some((part) => part.text.startsWith("Background USAP run")), "bounded waits get no background reminder");
+    assert.match(fgContent.at(-1).text, /USAP run run-echo-1 is still running .*usap-wait run-echo-1/);
     assert.equal(argsOf(4).timeoutMs, 120_000, "hub wait must be clamped below the MCP timeout");
     assert.deepEqual(argsOf(5), { action: "status" });
   });

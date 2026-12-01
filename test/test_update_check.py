@@ -232,6 +232,67 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(uc.state_path().read_bytes(), before)
         self.assertNotIn("update_check", (ROOT / "scripts/session_start.py").read_text())
 
+    def test_no_notice_for_a_version_that_is_not_newer(self) -> None:
+        tty = TTY()
+        for cached in ("0.4.0", "0.5.0", "garbage", None):
+            with self.subTest(cached=cached):
+                state = {"checkedAt": NOW, "latest": cached, "error": None}
+                uc.write_state({k: v for k, v in state.items() if v is not None or k == "error"})
+                self.assertIsNone(uc.pending(uc.read_state(), "0.5.0"))
+                self.assertEqual(self.footer(NOW + 60), "")
+                with redirect_stderr(tty), mock.patch.object(uc.subprocess, "Popen"):
+                    uc.after_command(self.root, NOW + 60)
+                self.assertNotIn("noticeVersion", uc.read_state())
+        self.assertEqual(tty.getvalue(), "")
+
+    def test_cache_older_than_install_is_due_once_per_installed_version(self) -> None:
+        uc.write_state({"checkedAt": NOW, "latest": "0.4.0", "error": None})
+        with mock.patch.object(uc.subprocess, "Popen") as popen:
+            # Checked an hour ago, but the cache says 0.4.0 while 0.5.0 runs: due now, once.
+            self.assertTrue(uc.start_background_check(uc.read_state(), NOW + 3600, self.root))
+            self.assertEqual(uc.read_state()["checkedFor"], "0.5.0")
+            self.assertFalse(uc.start_background_check(uc.read_state(), NOW + 7200, self.root))
+            # The published latest is older than this install: no check storm.
+            uc.write_state({**uc.read_state(), "latest": "0.4.0"})
+            self.assertFalse(uc.start_background_check(uc.read_state(), NOW + 7300, self.root))
+            # A cache that is current for this install keeps the daily cadence.
+            uc.write_state({"checkedAt": NOW, "latest": "0.6.0", "error": None})
+            self.assertFalse(uc.start_background_check(uc.read_state(), NOW + 3600, self.root))
+            # The next installed version gets its own early refresh.
+            (self.root / "package.json").write_text(json.dumps({"name": "steak-antigravity", "version": "0.7.0"}))
+            self.assertTrue(uc.start_background_check(uc.read_state(), NOW + 3700, self.root))
+        self.assertEqual(popen.call_count, 2)
+
+    def test_status_summary_reports_max_of_cached_and_installed(self) -> None:
+        uc.write_state({"checkedAt": NOW, "latest": "0.4.0", "error": None})
+        summary = uc.status_summary(self.root, NOW + 60)
+        self.assertEqual((summary["latest"], summary["checkedAt"], summary["stale"]), ("0.5.0", NOW, True))
+        uc.write_state({"checkedAt": NOW, "latest": "0.6.0", "error": None})
+        summary = uc.status_summary(self.root, NOW + 60)
+        self.assertEqual((summary["latest"], summary["stale"]), ("0.6.0", False))
+        self.assertTrue(uc.status_summary(self.root, NOW + uc.DAY + 1)["stale"])
+        uc.state_path().unlink()
+        summary = uc.status_summary(self.root, NOW)
+        self.assertEqual((summary["latest"], summary["checkedAt"], summary["stale"]), ("0.5.0", None, True))
+
+    def test_successful_update_records_the_installed_version(self) -> None:
+        self.publish_assets()
+        with mock.patch.object(uc, "_interactive", return_value=False):
+            code, _, err = self.cli()
+        self.assertEqual(code, 0, err)
+        state = uc.read_state()
+        self.assertEqual((state["latest"], state["checkedFor"]), ("0.6.0", "0.6.0"))
+        self.assertEqual(uc.status_summary(self.root, NOW)["latest"], "0.6.0")
+        # A failed update records nothing new.
+        self.publish("0.6.1")
+        self.publish_assets("#!/bin/sh\nexit 3\n")
+        with mock.patch.object(uc, "_interactive", return_value=False), redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cli()[0], 1)
+        self.assertEqual(uc.read_state()["checkedFor"], "0.6.0")
+        self.assertTrue(uc.remember_installed("0.7.0"))
+        self.assertEqual(uc.read_state()["latest"], "0.7.0")
+        self.assertFalse(uc.remember_installed("not-a-version"))
+
     def test_doctor_json_has_no_notice(self) -> None:
         uc.check_now(NOW)
         res = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "bin/steak-antigravity"), "doctor"],
