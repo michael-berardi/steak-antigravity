@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.7 - 2026-12-03
 
 ### Fixed
 - Materialize the USAP host Pi session file (`~/.pi/agent/sessions/...`), session map (`usap/<session>.json`), and parent-PID map (`usap/by-pid/<pid>.json`) lazily in `lib/usap-bridge.mjs` — only on the first `ultraterm_subagents` dispatch or state-mutating `ultraterm_hub` action (`resume`, `cancel`, `send`, `redirect`, `record-outcome`) — so Antigravity panes that never dispatch a subagent leave no empty Pi session files behind while keeping checkpoint identity, telemetry, and resumed-session recovery intact.
