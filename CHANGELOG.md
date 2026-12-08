@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.8 - 2026-12-08
+
+### Changed
+- Tighten `rules/AGENTS.md` (~52% smaller per-turn operating contract) while preserving every USAP, `/swarm`, UTP, verification, finish-guard, auto-resume, UI-mode, and write-guard rule.
+
 ## 0.5.7 - 2026-12-03
 
 ### Fixed
