@@ -10,8 +10,22 @@ a non-PII quota snapshot to `~/.ultraterm/antigravity/usage.json`:
     "capturedAt": <int epoch seconds>,
     "available": true,
     "fiveHour": { "usedPercent": <0..100>, "resetsAt": <int epoch seconds|null> } | null,
-    "sevenDay": { "usedPercent": <0..100>, "resetsAt": <int epoch seconds|null> } | null
+    "sevenDay": { "usedPercent": <0..100>, "resetsAt": <int epoch seconds|null> } | null,
+    "claude": { "fiveHour": <window|null>, "sevenDay": <window|null> },   (optional)
+    "credits": <number>                                                   (optional)
   }
+
+The Gemini subscription also meters Claude/GPT models in a SEPARATE quota
+bucket (`3p-5h` / `3p-weekly`), so the snapshot carries it as an optional
+`claude` block next to the Gemini windows, and the optional `credits` number is
+the account's remaining AI credits when `agy` reports them. Both keys are
+additive: an older reader that only knows fiveHour/sevenDay keeps working.
+
+`--refresh` rewrites the same snapshot from a bounded, non-interactive
+`agy -p /usage --output-format json` (+ `/credits`) run instead of stdin. It is
+for readers (UltraTerm) that need a fresh snapshot when the interactive
+statusLine has not run for a while; it spends no quota and has no other
+network use. On failure it writes nothing and exits non-zero.
 
 Design & honesty rules:
 - Prints nothing to stdout (so `stack_with_default: true` keeps Antigravity's
@@ -32,7 +46,9 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -45,8 +61,23 @@ import pane_activity  # noqa: E402
 import update_check  # noqa: E402
 
 MAX_STDIN_BYTES = 4 * 1024 * 1024
+MAX_AGY_OUTPUT_BYTES = 1024 * 1024
+AGY_TIMEOUT_SECONDS = 60
+AGY_CREDITS_TIMEOUT_SECONDS = 30
 SCHEMA_VERSION = 1
 SNAPSHOT_SOURCE = "antigravity-statusline"
+# Bucket ids from `agy -p /usage`: the Gemini group's own windows and the
+# separate "Claude and GPT models" group (Claude Opus/Sonnet).
+GEMINI_FIVE_HOUR_BUCKET = "gemini-5h"
+GEMINI_WEEKLY_BUCKET = "gemini-weekly"
+CLAUDE_FIVE_HOUR_BUCKET = "3p-5h"
+CLAUDE_WEEKLY_BUCKET = "3p-weekly"
+_KNOWN_BUCKETS = (
+    GEMINI_FIVE_HOUR_BUCKET,
+    GEMINI_WEEKLY_BUCKET,
+    CLAUDE_FIVE_HOUR_BUCKET,
+    CLAUDE_WEEKLY_BUCKET,
+)
 _FRAC_RE = re.compile(r"\.(\d+)")
 
 
@@ -85,23 +116,49 @@ def _extract_window(bucket: object) -> dict | None:
     }
 
 
-def build_snapshot(payload: dict, *, now_seconds: int | None = None) -> dict | None:
+def _extract_claude(quota: dict) -> dict | None:
+    """The separate Claude/GPT bucket as {fiveHour, sevenDay}, or None when absent."""
+    five_hour = _extract_window(quota.get(CLAUDE_FIVE_HOUR_BUCKET))
+    seven_day = _extract_window(quota.get(CLAUDE_WEEKLY_BUCKET))
+    if five_hour is None and seven_day is None:
+        return None
+    return {"fiveHour": five_hour, "sevenDay": seven_day}
+
+
+def _extract_credits(value: object) -> int | float | None:
+    """Remaining AI credits as a finite, non-negative, bounded number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    credits = float(value)
+    if not math.isfinite(credits) or credits < 0 or credits > 1_000_000_000:
+        return None
+    return int(credits) if credits.is_integer() else credits
+
+
+def build_snapshot(
+    payload: dict,
+    *,
+    now_seconds: int | None = None,
+    credits: int | float | None = None,
+) -> dict | None:
     """Build a validated non-PII usage snapshot from an `agy` statusLine payload.
 
-    Returns None when the payload has no usable Gemini quota buckets yet (for
-    example during startup authentication), so callers preserve any prior snapshot.
+    Returns None when the payload has no usable quota buckets yet (for example
+    during startup authentication), so callers preserve any prior snapshot. The
+    `claude` block and `credits` number are additive and only present when known.
     """
     if not isinstance(payload, dict):
         return None
     quota = payload.get("quota")
     if not isinstance(quota, dict):
         return None
-    five_hour = _extract_window(quota.get("gemini-5h"))
-    seven_day = _extract_window(quota.get("gemini-weekly"))
-    if five_hour is None and seven_day is None:
+    five_hour = _extract_window(quota.get(GEMINI_FIVE_HOUR_BUCKET))
+    seven_day = _extract_window(quota.get(GEMINI_WEEKLY_BUCKET))
+    claude = _extract_claude(quota)
+    if five_hour is None and seven_day is None and claude is None:
         return None
     captured_at = int(time.time()) if now_seconds is None else int(now_seconds)
-    return {
+    snapshot = {
         "schemaVersion": SCHEMA_VERSION,
         "source": SNAPSHOT_SOURCE,
         "capturedAt": captured_at,
@@ -109,6 +166,12 @@ def build_snapshot(payload: dict, *, now_seconds: int | None = None) -> dict | N
         "fiveHour": five_hour,
         "sevenDay": seven_day,
     }
+    if claude is not None:
+        snapshot["claude"] = claude
+    valid_credits = _extract_credits(credits)
+    if valid_credits is not None:
+        snapshot["credits"] = valid_credits
+    return snapshot
 
 
 def _ensure_private_dir(path: Path) -> bool:
@@ -168,11 +231,123 @@ def default_usage_path() -> Path:
     return Path.home() / ".ultraterm" / "antigravity" / "usage.json"
 
 
+def _agy_executable() -> str | None:
+    """The `agy` binary: explicit override, PATH, then the usual per-user bin."""
+    override = os.environ.get("STEAK_ANTIGRAVITY_AGY_BIN")
+    if override:
+        return override if os.path.isfile(override) and os.access(override, os.X_OK) else None
+    found = shutil.which("agy")
+    if found:
+        return found
+    fallback = Path.home() / ".local" / "bin" / "agy"
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return None
+
+
+def _run_agy_json(slash_command: str, timeout: int) -> dict | None:
+    """Run one bounded, non-interactive `agy -p <slash_command>` and parse its JSON."""
+    agy = _agy_executable()
+    if agy is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [agy, "-p", slash_command, "--output-format", "json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or len(proc.stdout) > MAX_AGY_OUTPUT_BYTES:
+        return None
+    try:
+        document = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _command_data(document: dict | None) -> dict:
+    if not isinstance(document, dict):
+        return {}
+    command = document.get("command")
+    if not isinstance(command, dict):
+        return {}
+    data = command.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _quota_from_usage(document: dict | None) -> dict:
+    """Map `/usage` groups back onto the statusLine quota bucket ids.
+
+    Known bucket ids are kept as they are. Any other bucket is classified by its
+    declared window plus the group name, so a renamed bucket in the Claude/GPT
+    group still lands on the Claude keys instead of being silently dropped.
+    """
+    groups = _command_data(document).get("groups")
+    quota: dict = {}
+    if not isinstance(groups, list):
+        return quota
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        name = group.get("name")
+        lowered = name.lower() if isinstance(name, str) else ""
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            bucket_id = bucket.get("id")
+            if isinstance(bucket_id, str) and bucket_id in _KNOWN_BUCKETS:
+                quota.setdefault(bucket_id, bucket)
+                continue
+            window = bucket.get("window")
+            suffix = "5h" if window == "5h" else "weekly" if window == "weekly" else None
+            if suffix is None:
+                continue
+            if "claude" in lowered:
+                quota.setdefault(f"3p-{suffix}", bucket)
+            elif "gemini" in lowered:
+                quota.setdefault(f"gemini-{suffix}", bucket)
+    return quota
+
+
+def refresh_snapshot(target: Path) -> int:
+    """Rewrite `target` from a bounded `agy -p /usage` (+ `/credits`) run.
+
+    Returns 0 when a snapshot was written, 1 when `agy` was missing, failed or
+    reported nothing usable, and 2 when the snapshot could not be written. A
+    failed refresh never touches an existing snapshot.
+    """
+    usage = _run_agy_json("/usage", AGY_TIMEOUT_SECONDS)
+    if usage is None:
+        return 1
+    credits = _extract_credits(
+        _command_data(_run_agy_json("/credits", AGY_CREDITS_TIMEOUT_SECONDS)).get("remaining_credits")
+    )
+    snapshot = build_snapshot({"quota": _quota_from_usage(usage)}, credits=credits)
+    if snapshot is None:
+        return 1
+    return 0 if write_snapshot(target, snapshot) else 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=None, help="Override snapshot output path (tests only)")
     parser.add_argument("--pane-dir", default=None, help="Override per-pane activity dir (tests only)")
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Rewrite the snapshot from a bounded `agy -p /usage` run instead of stdin",
+    )
     args = parser.parse_args()
+
+    if args.refresh:
+        return refresh_snapshot(Path(args.output) if args.output else default_usage_path())
 
     try:
         raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)

@@ -805,6 +805,120 @@ class TestAntigravityStatuslineSnapshot(unittest.TestCase):
             )
             self.assertEqual(victim.read_text(), "KEEP")
 
+    def test_claude_bucket_is_a_separate_optional_block(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "antigravity" / "usage.json"
+            payload = {
+                "quota": {
+                    "gemini-5h": {"remaining_fraction": 0.5, "reset_time": "2026-12-12T05:41:57Z"},
+                    "gemini-weekly": {"remaining_fraction": 0.25, "reset_time": "2026-12-19T00:41:57Z"},
+                    "3p-5h": {"remaining_fraction": 0.75, "reset_time": "2026-12-12T06:41:57Z"},
+                    "3p-weekly": {"remaining_fraction": 0.9, "reset_time": "2026-12-20T00:41:57Z"},
+                }
+            }
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "scripts/antigravity_statusline.py"), "--output", str(out)],
+                input=json.dumps(payload),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            snap = json.loads(out.read_text(encoding="utf-8"))
+            # The Gemini dial keeps its own windows; Claude is additive and never replaces them.
+            self.assertAlmostEqual(snap["fiveHour"]["usedPercent"], 50.0, places=3)
+            self.assertAlmostEqual(snap["sevenDay"]["usedPercent"], 75.0, places=3)
+            self.assertAlmostEqual(snap["claude"]["fiveHour"]["usedPercent"], 25.0, places=3)
+            self.assertAlmostEqual(snap["claude"]["sevenDay"]["usedPercent"], 10.0, places=3)
+            self.assertGreater(snap["claude"]["sevenDay"]["resetsAt"], snap["sevenDay"]["resetsAt"])
+            self.assertNotIn("credits", snap)
+
+            # A payload with only the Claude bucket still writes (Gemini windows stay null).
+            only_claude = {"quota": {"3p-weekly": {"remaining_fraction": 0.4, "reset_time": "2026-12-20T00:41:57Z"}}}
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "scripts/antigravity_statusline.py"), "--output", str(out)],
+                input=json.dumps(only_claude),
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            snap = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIsNone(snap["fiveHour"])
+            self.assertIsNone(snap["sevenDay"])
+            self.assertAlmostEqual(snap["claude"]["sevenDay"]["usedPercent"], 60.0, places=3)
+
+    def test_refresh_rewrites_snapshot_from_bounded_agy_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "antigravity" / "usage.json"
+            usage = {
+                "status": "SUCCESS",
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "groups": [
+                            {
+                                "name": "Gemini Models",
+                                "buckets": [
+                                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.0, "reset_time": "2026-12-12T21:51:55Z"},
+                                    {"id": "gemini-5h", "window": "5h", "disabled": True, "remaining_fraction": 0.9999967217445374},
+                                ],
+                            },
+                            {
+                                "name": "Claude and GPT models",
+                                "buckets": [
+                                    {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5, "reset_time": "2026-12-19T00:41:57Z"},
+                                    {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.25, "reset_time": "2026-12-12T05:41:57Z"},
+                                ],
+                            },
+                        ]
+                    },
+                },
+            }
+            credits = {"command": {"name": "credits", "data": {"remaining_credits": 12}}}
+            usage_file = Path(td) / "usage-cmd.json"
+            credits_file = Path(td) / "credits-cmd.json"
+            usage_file.write_text(json.dumps(usage))
+            credits_file.write_text(json.dumps(credits))
+            fake_agy = Path(td) / "agy"
+            fake_agy.write_text(
+                "#!/bin/sh\n"
+                "case \"$2\" in\n"
+                f"  /usage) cat '{usage_file}' ;;\n"
+                f"  /credits) cat '{credits_file}' ;;\n"
+                "  *) exit 3 ;;\n"
+                "esac\n"
+            )
+            fake_agy.chmod(0o755)
+            env = {**os.environ, "STEAK_ANTIGRAVITY_AGY_BIN": str(fake_agy)}
+            res = subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "scripts/antigravity_statusline.py"), "--refresh", "--output", str(out)],
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+            self.assertEqual(res.stdout, "")
+            snap = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(snap["schemaVersion"], 1)
+            self.assertEqual(snap["source"], "antigravity-statusline")
+            self.assertAlmostEqual(snap["fiveHour"]["usedPercent"], 0.0, places=3)
+            self.assertIsNone(snap["fiveHour"]["resetsAt"])
+            self.assertAlmostEqual(snap["sevenDay"]["usedPercent"], 100.0, places=3)
+            self.assertAlmostEqual(snap["claude"]["fiveHour"]["usedPercent"], 75.0, places=3)
+            self.assertAlmostEqual(snap["claude"]["sevenDay"]["usedPercent"], 50.0, places=3)
+            self.assertEqual(snap["credits"], 12)
+
+            # A failing agy writes nothing and never clobbers the good snapshot.
+            before = out.read_text(encoding="utf-8")
+            failing = {**os.environ, "STEAK_ANTIGRAVITY_AGY_BIN": str(Path(td) / "missing-agy")}
+            failed = subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "scripts/antigravity_statusline.py"), "--refresh", "--output", str(out)],
+                text=True,
+                capture_output=True,
+                env=failing,
+            )
+            self.assertEqual(failed.returncode, 1)
+            self.assertEqual(out.read_text(encoding="utf-8"), before)
+
     def test_configure_and_remove_statusline_preserve_third_party_commands(self) -> None:
         import importlib.machinery
         import importlib.util

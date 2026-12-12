@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.9 - 2026-12-11
+
+### Added
+- Track the Gemini subscription's separate Claude/GPT quota bucket: `scripts/antigravity_statusline.py` now writes an optional `claude` block (`fiveHour` / `sevenDay` from the `3p-5h` / `3p-weekly` buckets) next to the Gemini windows, plus an optional `credits` number (remaining AI credits when `agy -p /credits` reports them). `schemaVersion` stays 1: both keys are additive, so an older reader keeps working.
+- Add `antigravity_statusline.py --refresh`: a bounded, non-interactive `agy -p /usage --output-format json` (+ `/credits`) run that rewrites the same snapshot when the interactive statusLine has not run (headless/ACP use). It spends no quota, has no other network use, writes nothing on failure, and exits non-zero then. UltraTerm runs it when its local snapshot is stale.
+
+### Changed
+- The snapshot is still written when only the Claude/GPT bucket is known (the Gemini windows stay `null`).
+
 ## 0.5.8 - 2026-12-08
 
 ### Changed
