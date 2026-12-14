@@ -1,6 +1,13 @@
 # Steak Antigravity
 
-**Steak Pi & UltraTerm parity for Google Antigravity CLI (`agy`).**
+[![Latest release](https://img.shields.io/github/v/release/michael-berardi/steak-antigravity?style=flat-square&label=release)](https://github.com/michael-berardi/steak-antigravity/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![Zero npm deps](https://img.shields.io/badge/npm_deps-0-555?style=flat-square)](package.json)
+[![Antigravity CLI](https://img.shields.io/badge/Antigravity-plugin-3178C6?style=flat-square)](#what-it-adds)
+
+**Subagents, edit verification, owned-path guards, and transcript sync for Google Antigravity CLI (`agy`).**
+
+[What it adds](#what-it-adds) · [Quota Auto-Resume](#quota-auto-resume) · [Install](#install) · [Provider Neutrality](#provider-neutrality) · [Privacy](#privacy)
 
 `steak-antigravity` is a provider-neutral native Antigravity plugin that connects `agy`
 to the shared UltraTerm and Steak Pi ecosystem using Antigravity's supported
@@ -57,7 +64,7 @@ When an interactive `agy` session inside UltraTerm stops on a quota/capacity lim
   - Optional environment overrides: `STEAK_ANTIGRAVITY_AUTO_RESUME_BUFFER_SEC` (min `60`), `STEAK_ANTIGRAVITY_AUTO_RESUME_JITTER_SEC`, `STEAK_ANTIGRAVITY_AUTO_RESUME_MAX_WAIT_SEC`, `STEAK_ANTIGRAVITY_AUTO_RESUME_MAX_RETRIES`, `STEAK_ANTIGRAVITY_AUTO_RESUME_PROMPT`, `STEAK_ANTIGRAVITY_AUTO_RESUME_CHECK_LS=0`.
   - Inspect or cancel pending timers: `steak-antigravity doctor` or `steak-antigravity auto-resume [status|cancel]`.
 
-## Quick Install
+## Install
 
 **macOS / Linux:**
 
@@ -114,6 +121,8 @@ Or install directly via Antigravity CLI:
 agy plugin install /path/to/steak-antigravity
 ```
 
+If Steak Antigravity improved your `agy` workflow, starring the repo helps other Antigravity CLI users find it. Rough edges → [open an issue](https://github.com/michael-berardi/steak-antigravity/issues).
+
 ## Provider Neutrality
 
 `steak-antigravity` carries no built-in model IDs, provider preferences, fallback chains,
@@ -143,3 +152,9 @@ npm test
 ./scripts/build-release.sh
 ./scripts/test-install.sh
 ```
+
+---
+
+**Works well with** [Steak Pi](https://github.com/michael-berardi/steak-pi) (Pi subagents & plans) · [USAP](https://github.com/michael-berardi/ultraterm-subagent-protocol) (delegation skill) · [UTP](https://github.com/michael-berardi/ultraterm-protocol) (terminal IPC) · [All projects →](https://github.com/michael-berardi)
+
+Part of [Pareto Cybernetics](https://paretocybernetics.com/projects/steak-antigravity/): free, private, open-source tools for working with AI agents.
