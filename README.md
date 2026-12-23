@@ -4,6 +4,8 @@ Steak Antigravity adds helpers, automatic checks and safer edits to Google's [An
 
 [Website](https://paretocybernetics.com/projects/steak-antigravity/) · [Guide](docs/guide.md) · [Releases](https://github.com/michael-berardi/steak-antigravity/releases) · [Changelog](CHANGELOG.md)
 
+Small mistakes by an agent can cost you hours: a file overwritten without a look, a change nobody tested, a job that stops halfway. Steak Antigravity helps prevent all three.
+
 It is a plugin, so you keep using Antigravity as before. Some features need [Steak Pi](https://github.com/michael-berardi/steak-pi) or the UltraTerm terminal app; they are marked below.
 
 ## Install
