@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.10 - 2026-12-24
+
+### Fixed
+- Closing the USAP MCP server (end of input, SIGTERM, SIGINT, SIGHUP) now stops the workers before the bridge exits (bounded, about 5 seconds). Before, they kept running and editing.
+- A refused or failed dispatch is returned as a tool error (`isError: true`), and `background: false` no longer reports a refused dispatch as a run in the background.
+- A worker with no named model follows `claude-code/…` steps of the operator's chain, using Steak Pi's own Claude Code provider. Needs a Steak Pi whose workers can run such a route; otherwise the steps are skipped and the bridge logs why.
+
 ## 0.5.9 - 2026-12-11
 
 ### Added
