@@ -53,7 +53,7 @@ fn resolve(path: &str, depth: u32) -> Option<String> {
     }
 }
 
-fn absolute(raw: &str, cwd: &str, home: &str) -> Option<String> {
+pub fn absolute(raw: &str, cwd: &str, home: &str) -> Option<String> {
     let expanded = if raw == "~" {
         home.to_string()
     } else if raw.starts_with("~/") {
@@ -68,7 +68,7 @@ fn absolute(raw: &str, cwd: &str, home: &str) -> Option<String> {
     }
 }
 
-fn within(target: &str, root: &str) -> bool {
+pub fn within(target: &str, root: &str) -> bool {
     root == "/" || target == root || target.starts_with(&format!("{}/", root))
 }
 
@@ -214,7 +214,7 @@ fn write_target(args: &Value, cwd: &str, home: &str) -> Option<String> {
     None
 }
 
-fn data_dir(home: &str) -> String {
+pub fn data_dir(home: &str) -> String {
     let configured = env::var("PLUGIN_DATA").unwrap_or_default().trim().to_string();
     if configured.is_empty() {
         format!("{}/.steak-antigravity/data", home)
@@ -323,7 +323,7 @@ fn delegation_reason(payload: &str, enforce: bool, in_ultraterm: bool, ready: bo
     String::new()
 }
 
-fn stdin_text() -> String {
+pub fn stdin_text() -> String {
     let mut payload = String::new();
     let _ = std::io::stdin().read_to_string(&mut payload);
     payload
@@ -430,4 +430,10 @@ fn delegation_denies_only_native_subagents_when_usap_can_run() {
     assert!(delegation_reason(call, false, true, false).is_empty());
     assert!(delegation_reason(call, false, false, true).is_empty());
     assert!(delegation_reason("{\"toolCall\":{\"name\":\"swarm\"}}", true, true, true).is_empty());
+}
+
+pub fn uid() -> u32 {
+    unsafe {
+        getuid()
+    }
 }
