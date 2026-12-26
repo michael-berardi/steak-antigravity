@@ -115,7 +115,8 @@ def main() -> None:
 
     inject_steps: list[dict] = []
 
-    agents_md = ut_common.PI_AGENT_DIR / "AGENTS.md"
+    gauss_agents = ut_common.HOME / ".config/gauss/AGENTS.md"
+    agents_md = gauss_agents if gauss_agents.is_file() else (ut_common.PI_AGENT_DIR / "AGENTS.md")
     if agents_md.is_file():
         try:
             text = read_rules(agents_md)
