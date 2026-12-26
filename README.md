@@ -1,12 +1,22 @@
 # Steak Antigravity
 
-Steak Antigravity adds helpers, automatic checks and safer edits to Google's [Antigravity](https://antigravity.google) command-line agent.
+Stop Antigravity from overwriting unread files. Run tests after edits in trusted projects. Remind it to finish what it started.
+
+**Steak Antigravity is a plugin for Google's [Antigravity](https://antigravity.google) command-line agent.**
 
 [Website](https://paretocybernetics.com/projects/steak-antigravity/) · [Guide](docs/guide.md) · [Releases](https://github.com/michael-berardi/steak-antigravity/releases) · [Changelog](CHANGELOG.md)
 
-Small mistakes by an agent can cost you hours: a file overwritten without a look, a change nobody tested, a job that stops halfway. Steak Antigravity helps prevent all three.
+## Why Steak Antigravity
 
-It is a plugin, so you keep using Antigravity as before. Some features need [Steak Pi](https://github.com/michael-berardi/steak-pi) or the UltraTerm terminal app; they are marked below.
+Small mistakes by an agent cost hours: a file overwritten without a look, a change nobody tested, a job that stops halfway.
+
+| The problem | What happens with the plugin |
+|---|---|
+| An existing file is replaced unread | The editing tools refuse until the agent reads or edits it |
+| A change breaks the tests | Your test command runs and the agent sees the failure |
+| The agent stops with open tasks | It is reminded to finish, up to three times |
+
+It is a plugin, so you keep using `agy` exactly as before. It never chooses a model or a provider for you.
 
 ## Install
 
@@ -15,8 +25,6 @@ You need the Antigravity command-line tool, `agy`, and Python 3.9 or newer. On m
 ```sh
 curl -fsSL https://github.com/michael-berardi/steak-antigravity/releases/latest/download/install.sh | sh
 ```
-
-Windows is not supported yet.
 
 [Other ways to install and remove it](docs/guide.md#install)
 
@@ -28,22 +36,30 @@ Start Antigravity the way you always do. The plugin is already active:
 agy
 ```
 
-If you want helpers, install Node.js 22 or newer and Steak Pi, then check the setup:
+If you want helpers, install Node.js 22 or newer and [Steak Pi](https://github.com/michael-berardi/steak-pi), then check the setup:
 
 ```sh
 steak-antigravity doctor
 ```
 
-## What it adds
+The check reports what is ready for this plugin.
 
-- **Checks after edits.** Your test command runs after a change, and the agent sees what failed. This happens only in projects you mark as trusted.
-- **Safer edits.** The agent has to read or edit a file before its editing tools can overwrite it, and you can limit those tools to certain folders. Shell commands are not covered.
-- **Finished work.** If the agent stops with open tasks, it is reminded up to three times.
-- **Helpers** (needs Steak Pi). Split a job between agents that work in the background. To wait for one, run `steak-antigravity usap-wait` with the ID you were shown.
-- **Resume after a limit** (needs UltraTerm). When you reach your usage limit, the session can continue after the reset. It never tries to get around the limit, and you can turn this off.
-- **Live status** (needs UltraTerm). See the conversation, active helpers and remaining usage in the app.
+## What you can do
 
-The plugin never chooses a model or a provider for you. [Every feature and setting](docs/guide.md#what-it-adds)
+- **Test after every change.** This runs only in projects you mark as trusted.
+- **Fence in edits.** Limit the editing tools to folders you name.
+- **Send helpers to work** (needs Steak Pi). Split a job between agents in the background, and wait for one with `steak-antigravity usap-wait` and the ID you were shown.
+- **Resume after a usage limit** (needs the UltraTerm terminal app). The session continues after the reset. It stays within the limit, and you can turn this off.
+- **See live status** (needs UltraTerm). Follow the conversation, active helpers and remaining usage in the app.
+
+[Every feature and setting](docs/guide.md#what-it-adds)
+
+## Compatibility and limitations
+
+- Runs on macOS and Linux. Windows is not supported yet.
+- The edit guards cover editing tools, not shell commands.
+- Helpers need Node.js 22 or newer and Steak Pi.
+- Limit resume and live status need UltraTerm.
 
 ## Privacy
 
