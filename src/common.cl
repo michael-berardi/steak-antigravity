@@ -813,12 +813,14 @@ pub fn check_now(root: &str) -> Value {
     if !(api.starts_with("https://") || api.starts_with("http://127.0.0.1") || api.starts_with("http://localhost:")) {
         error = "no https release address".to_string();
     } else {
-        let headers = "{\"User-Agent\":\"steak-antigravity-update-check\",\"Accept\":\"application/vnd.github+json\"}";
-        let response = std::http::send("GET", api.clone(), headers, "", "{}");
-        if response.error_kind != "" {
-            error = format!("release check failed: {}", response.error_kind);
+        let args = ["-fsS", "--max-time", "4", "-A", "steak-antigravity-update-check", "-H", "Accept: application/vnd.github+json"];
+        let mut list = strings(&args);
+        list.push(api.clone());
+        let response = run("curl", list);
+        if !response.ok {
+            error = format!("release check failed: {}", one_line(response.err.trim(), 200));
         } else {
-            let record: Value = serde_json::from_str(&response.body).unwrap_or(json!(null));
+            let record: Value = serde_json::from_str(&response.out).unwrap_or(json!(null));
             let tag = record["tag_name"].as_str().unwrap_or("").trim().to_string();
             let unstable = record["draft"].as_bool() == Some(true) || record["prerelease"].as_bool() == Some(true);
             if unstable || parse_version(&tag).is_none() {
@@ -959,11 +961,14 @@ pub fn expected_sha256(sums: &str, name: &str) -> String {
 }
 
 fn download(url: &str) -> Result<String, String> {
-    let response = std::http::send("GET", url.to_string(), "{\"User-Agent\":\"steak-antigravity-update-check\"}", "", "{\"redirects\":5}");
-    if response.error_kind != "" {
-        return Err(format!("download of {} failed: {}", url, response.error_kind));
+    let args = ["-fsSL", "--proto", "=https", "--max-time", "60", "-A", "steak-antigravity-update-check"];
+    let mut list = strings(&args);
+    list.push(url.to_string());
+    let response = run("curl", list);
+    if !response.ok {
+        return Err(format!("download of {} failed: {}", url, one_line(response.err.trim(), 200)));
     }
-    Ok(response.body)
+    Ok(response.out)
 }
 
 /// Verify the release installer against SHA256SUMS, then run it (or name the package manager).
