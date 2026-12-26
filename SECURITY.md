@@ -2,21 +2,20 @@
 
 ## Scope
 
-`steak-antigravity` bridges Antigravity CLI (`agy`) with local UltraTerm and Steak Pi
+`steak-antigravity` bridges Antigravity CLI (`agy`) with local UltraTerm 
 tooling:
 
-- **USAP MCP bridge** (`scripts/usap_mcp.py`, `lib/usap-bridge.mjs`): registers
-  a fail-closed stand-in parent provider that never executes inference on the
-  parent's behalf. Strips `ULTRATERM_UI_TRANSCRIPT_*` variables before spawning
-  workers so workers cannot write to the parent's UI Mode transcript.
-- **UI Mode transcript publisher** (`scripts/ui_transcript_sync.py`): follows
+- **USAP MCP server** (`src/mcp_usap.cl`): starts only the worker programs named
+  by the operator's routes and stops their process groups when it closes. Workers
+  never inherit the parent's UI Mode transcript.
+- **UI Mode transcript publisher** (`src/transcript.cl`): follows
   the `ultraterm.transcript/1` contract strictly — exclusive create (`0600`),
   symlink refusal, parent directory ownership/permission validation, atomic
   temp-file rename on conversation rotation, and zero tmux mutation.
-- **Verify-after-edit** (`scripts/verify_after_edit.py`): runs only the
+- **Verify-after-edit** (`src/verify.cl`): runs only the
   project's declared `.steak-pi/config.json` `verify.command` in an owned
   process group that is always reaped on timeout or exit.
-- **Owned-paths guard** (`scripts/owned_paths_guard.py`): resolves real paths
+- **Owned-paths guard** (`src/guards.cl`): resolves real paths
   and blocks writes outside `STEAK_ANTIGRAVITY_OWNED_PATHS` when configured.
 - **Provider neutrality**: contains no hardcoded model names, API keys,
   provider preferences, or personal paths.

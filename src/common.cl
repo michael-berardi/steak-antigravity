@@ -794,15 +794,15 @@ pub fn repo_slug(url: &str) -> String {
     }
 }
 
-pub fn package_json(root: &str) -> Value {
-    serde_json::from_str(&fs::read_to_string(&format!("{}/package.json", root)).unwrap_or_default()).unwrap_or(json!( {}))
+pub fn manifest(root: &str) -> Value {
+    serde_json::from_str(&fs::read_to_string(&format!("{}/plugin.json", root)).unwrap_or_default()).unwrap_or(json!( {}))
 }
 
 /// The detached daily check: one anonymous GET of the latest release record.
 pub fn check_now(root: &str) -> Value {
     let mut state = read_state();
     state["checkedAt"] = json!(now_secs());
-    let package = package_json(root);
+    let package = manifest(root);
     let repo = &package["repository"];
     let url = repo["url"].as_str().unwrap_or(repo.as_str().unwrap_or("")).to_string();
     let mut api = env_str("STEAK_ANTIGRAVITY_UPDATE_API");
@@ -860,7 +860,7 @@ pub fn footer_line(root: &str, check_args: Vec<String>) -> String {
             }
         }
     }
-    let current = package_json(root)["version"].as_str().unwrap_or("").to_string();
+    let current = manifest(root)["version"].as_str().unwrap_or("").to_string();
     let latest = state["latest"].as_str().unwrap_or("").to_string();
     if !is_newer(&latest, &current) || update_settings()["skipVersion"].as_str() == Some(latest.as_str()) {
         return String::new();
@@ -939,7 +939,7 @@ fn save_setting(key: &str, value: Value) -> bool {
 }
 
 fn version_of(root: &str) -> String {
-    package_json(root)["version"].as_str().unwrap_or("").trim().to_string()
+    manifest(root)["version"].as_str().unwrap_or("").trim().to_string()
 }
 
 /// The digest of `name` in a SHA256SUMS text, only when there is exactly one.
@@ -971,22 +971,9 @@ fn install(version: &str, root: &str) -> Result<(), String> {
     if fs::metadata(&format!("{}/.git", root)).is_ok() {
         return Err(format!("this copy is a git checkout; update it with: git -C '{}' pull --ff-only", root));
     }
-    if root.contains("/node_modules/") || root.contains("/Cellar/") {
-        let (program, args) = if root.contains("/Cellar/") {
-            ("brew", vec!["upgrade".to_string(), TOOL.to_string()])
-        } else {
-            ("npm", vec!["install".to_string(), "-g".to_string(), format!("{}@{}", TOOL, version)])
-        };
-        let r = run(program, args);
-        return if r.ok {
-            Ok(())
-        } else {
-            Err(one_line(r.err.trim(), 300))
-        };
-    }
     let mut base = env_str("STEAK_ANTIGRAVITY_BASE_URL").trim_end_matches('/').to_string();
     if base.is_empty() {
-        let package = package_json(root);
+        let package = manifest(root);
         let repo = &package["repository"];
         let url = repo["url"].as_str().unwrap_or(repo.as_str().unwrap_or("")).to_string();
         base = format!("https://github.com/{}/releases/download/v{}", repo_slug(&url), version);

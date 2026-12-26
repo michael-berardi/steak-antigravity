@@ -18,30 +18,23 @@ and `skills/`).
 ## Capabilities
 
 - **USAP delegation & native `/swarm` coexistence (`mcp_config.json`, `hooks.json`)**:
-  Hosts Steak Pi's `ultraterm-subagents` extension via stdio MCP (`ultraterm_subagents`,
-  `ultraterm_hub`), honoring `~/.config/ultraterm/routing.json` and active Pi/Steak Pi
-  runtimes. Renders an enriched deterministic live Overview card when optional run/task
-  metadata is present (DAG dependencies, route-fallback hops, isolated worktree
-  branch/path, and active-task stall indicators) and delivers metadata-only `complete` /
-  `stall` / `route_hop` pointers on `PreInvocation` from completion subscriptions,
-  progress updates, and `tools/call` run snapshots. `delegation_guard.py` steers
-  `invoke_subagent` to USAP inside UltraTerm while leaving explicit Antigravity `/swarm`
-  tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) completely unblocked.
+  Served by `steak-antigravity mcp-usap` (`ultraterm_subagents`, `ultraterm_hub`), honoring
+  `~/.config/ultraterm/routing.json` routes. A finished run delivers a metadata-only
+  `complete` pointer on `PreInvocation`. The delegation guard steers `invoke_subagent` to
+  USAP inside UltraTerm; Antigravity's `/swarm` tools are never blocked.
 - **Background-by-default USAP & reactive wakeup**: `ultraterm_subagents` defaults to
   `background: true` (explicit `background: false` is respected) so no USAP call hits
   Antigravity's ~3-minute MCP tool timeout and you can keep doing parallel work while
   workers run; `ultraterm_hub wait` is capped at 120s. `PreInvocation` surfaces
-  `complete` / `stall` / `route_hop` pointers on your next step. When idle, run
+  `complete` pointers on your next step. When idle, run
   `steak-antigravity usap-wait <runId>` as an async shell command
-  (`WaitMsBeforeAsync=500`): it exits `0` with `USAP complete: <runId> (...)` or
-  `USAP stall: <runId> (...)` (a run that already finished is reported at once) and
-  `124` on `--timeout` (default 1800s). Then inspect with `ultraterm_hub status`.
+  (`WaitMsBeforeAsync=500`): it exits `0` with `USAP complete: <runId> (...)` or a
+  run that already finished is reported at once, and `124` on `--timeout` (default 1800s). Then inspect with `ultraterm_hub status`.
   The full contract is the `ultraterm-subagent-protocol` skill shipped with this plugin.
-- **Delegation nudge & route notice (`PostToolUse` / `PreInvocation`)**: after 40 tool calls in
+- **Delegation nudge (`PostToolUse` / `PreInvocation`)**: after 40 tool calls in
   a row without a USAP dispatch (`ultraterm_subagents` / `ultraterm_hub` via `call_mcp_tool`, or
   native swarm use), one `[USAP]` reminder arrives on your next step and re-arms after another
-  40 (`STEAK_ANTIGRAVITY_DELEGATION_NUDGE=off`). A fresh (under 15 minutes), changed route
-  availability notice from the USAP bridge is injected the same way.
+  40 (`STEAK_ANTIGRAVITY_DELEGATION_NUDGE=off`).
 - **Work rules & UltraTerm memory (`SessionStart`)**: Steak Pi's work rules and file rule
   (`STEAK_ANTIGRAVITY_WORK_RULES=off|..._TEXT|..._BRIEF=1`, or the `STEAK_PI_` names), plus the
   `retex memory context` pack in `<ultraterm-memory>` with the propose-a-lesson rule when the
@@ -82,7 +75,7 @@ and `skills/`).
 ```sh
 steak-antigravity doctor       # Verify plugin, USAP runtime, UTP, Retex, skills, UI Mode, auto-resume
 steak-antigravity auto-resume  # Show or cancel pending post-reset quota auto-resume timers
-steak-antigravity usap-wait <runId> [--timeout 1800]  # Async wakeup when a background USAP run completes or stalls
+steak-antigravity usap-wait <runId> [--timeout 1800]  # Async wakeup when a background USAP run completes
 steak-antigravity install      # Register steak-antigravity and shared skills in ~/.gemini/config
 steak-antigravity status       # Show current pane identity, active runtimes, and wiring
 ut-identity            # Print live UltraTerm tmux/terminal identity

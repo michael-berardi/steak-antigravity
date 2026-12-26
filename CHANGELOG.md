@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 - 2026-12-26
+
+### Changed
+- Rewritten in Clack: one native program replaces the Python scripts and the Node USAP bridge. Python, Node and Steak Pi are no longer needed to run the plugin.
+- Hooks and the MCP server start `steak-antigravity` by name, so its folder must be on `PATH`.
+- Releases ship one archive per platform (macOS and Linux, arm64 and x86_64).
+- USAP workers are command-line programs named by `<cli>/<model>` routes; other programs are added under `workerCommands` in `routing.json`.
+
+### Removed
+- USAP: fallback to the next route after a failed worker, worktrees, stall and route-hop events, route-availability notices and stale-bridge warnings.
+- The Windows installer.
+- Updates through npm or Homebrew, and the automatic-update log.
+
 ## 0.5.12 - 2026-12-25
 
 ### Changed

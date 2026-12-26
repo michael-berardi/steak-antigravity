@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/session_start.py\"",
+        "command": "steak-antigravity hook session-start",
         "timeout": 15
       }
     ]
@@ -12,14 +12,14 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/ui_transcript_sync.py\" --event pre-invocation",
+        "command": "steak-antigravity hook pre-invocation",
         "timeout": 10
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/ui_transcript_sync.py\" --event post-invocation",
+        "command": "steak-antigravity hook post-invocation",
         "timeout": 10
       }
     ]
@@ -31,12 +31,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/owned_paths_guard.py\"",
+            "command": "steak-antigravity hook owned-paths",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/write_requires_read.py\"",
+            "command": "steak-antigravity hook write-requires-read",
             "timeout": 5
           }
         ]
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/delegation_guard.py\"",
+            "command": "steak-antigravity hook delegation",
             "timeout": 5
           }
         ]
@@ -60,7 +60,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/verify_after_edit.py\"",
+            "command": "steak-antigravity hook verify-after-edit",
             "timeout": 120
           }
         ]
@@ -70,7 +70,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/ui_transcript_sync.py\" --event post-tool",
+            "command": "steak-antigravity hook post-tool",
             "timeout": 10
           }
         ]
@@ -81,7 +81,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -I -B \"${PLUGIN_ROOT:?steak-antigravity: PLUGIN_ROOT unset}/scripts/stop_hook.py\"",
+        "command": "steak-antigravity hook stop",
         "timeout": 15
       }
     ]

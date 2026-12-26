@@ -1,14 +1,14 @@
 #!/bin/sh
 # Steak Antigravity installer for macOS and Linux:
 #   curl -fsSL https://github.com/michael-berardi/steak-antigravity/releases/latest/download/install.sh | sh
-# Downloads steak-antigravity.tar.gz and SHA256SUMS over HTTPS, verifies SHA-256 fail-closed before touching disk,
+# Downloads the archive for this platform and SHA256SUMS over HTTPS, verifies SHA-256 fail-closed before touching disk,
 # stages and swaps atomically into ${STEAK_ANTIGRAVITY_HOME:-$HOME/.local/share/steak-antigravity}
 # (keeping one <dir>.previous copy for rollback),
 # installs the CLI symlink in ${STEAK_ANTIGRAVITY_BIN_DIR:-$HOME/.local/bin}, and wires Antigravity CLI.
 # Never uses sudo or edits shell profiles. Re-running upgrades atomically.
 set -eu
 
-# Never let a tool we invoke (curl/wget, python helpers, Node hints) send its own usage analytics.
+# Never let a tool we invoke (curl/wget) send its own usage analytics.
 DO_NOT_TRACK=1; export DO_NOT_TRACK
 HOMEBREW_NO_ANALYTICS=1; export HOMEBREW_NO_ANALYTICS
 NEXT_TELEMETRY_DISABLED=1; export NEXT_TELEMETRY_DISABLED
@@ -16,9 +16,7 @@ HF_HUB_DISABLE_TELEMETRY=1; export HF_HUB_DISABLE_TELEMETRY
 
 REPO="michael-berardi/steak-antigravity"
 NAME="steak-antigravity"
-ARCHIVE="$NAME.tar.gz"
 MANAGED_MARK=".steak-antigravity-managed"
-NODE_MIN_MAJOR=22
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'steak-antigravity install: warning: %s\n' "$*" >&2; }
@@ -96,8 +94,8 @@ read_pkg_field() {
 read_version_of() {
   if [ -f "$1/VERSION" ]; then
     tr -d ' \t\r\n' < "$1/VERSION"
-  elif [ -f "$1/package.json" ]; then
-    read_pkg_field "$1/package.json" version
+  elif [ -f "$1/plugin.json" ]; then
+    read_pkg_field "$1/plugin.json" version
   fi
 }
 
@@ -106,32 +104,25 @@ is_own_existing_install() {
   if [ -f "$dir/$MANAGED_MARK" ]; then
     return 0
   fi
-  # Allow upgrading a marker-less older steak-antigravity install only when both manifests identify it as ours.
-  if [ -f "$dir/plugin.json" ] && [ -f "$dir/package.json" ] && [ -f "$dir/bin/$NAME" ]; then
-    p_name=$(read_pkg_field "$dir/plugin.json" name)
-    k_name=$(read_pkg_field "$dir/package.json" name)
-    if [ "$p_name" = "$NAME" ] && [ "$k_name" = "$NAME" ]; then
-      return 0
-    fi
+  # Allow upgrading a marker-less older install only when its manifest and program identify it as ours.
+  if [ -f "$dir/plugin.json" ] && [ -f "$dir/bin/$NAME" ]; then
+    [ "$(read_pkg_field "$dir/plugin.json" name)" = "$NAME" ] && return 0
   fi
   return 1
 }
 
-check_node_hint() {
-  if ! command -v node >/dev/null 2>&1; then
-    say "Note: Node ${NODE_MIN_MAJOR}+ is not on PATH (optional for hooks, required for the USAP MCP bridge)."
-    return 0
-  fi
-  nver=$(node -p 'process.versions.node' 2>/dev/null || true)
-  nmajor=${nver%%.*}
-  case "$nmajor" in
-    ''|*[!0-9]*) ;;
-    *)
-      if [ "$nmajor" -lt "$NODE_MIN_MAJOR" ]; then
-        say "Note: Node $nver found; Node ${NODE_MIN_MAJOR}+ is required for the USAP MCP bridge."
-      fi
-      ;;
+platform() {
+  case "$(uname -s)" in
+    Darwin) os=macos ;;
+    Linux) os=linux ;;
+    *) die "unsupported system $(uname -s); macOS and Linux only" ;;
   esac
+  case "$(uname -m)" in
+    arm64|aarch64) cpu=arm64 ;;
+    x86_64|amd64) cpu=x86_64 ;;
+    *) die "unsupported CPU $(uname -m)" ;;
+  esac
+  printf '%s-%s' "$os" "$cpu"
 }
 
 uninstall_managed() {
@@ -170,12 +161,8 @@ uninstall_managed() {
     [ -z "$unsafe" ] || die "$target contains a symlink or .git entry ($unsafe); refusing to remove it"
 
     if [ "$no_wire" = "0" ]; then
-      if command -v python3 >/dev/null 2>&1; then
-        STEAK_ANTIGRAVITY_BIN_DIR="$bin_dir" python3 -I -B "$target/bin/$NAME" uninstall \
-          || die "unwire failed; $target was left untouched"
-      else
-        warn "python3 not found on PATH; skipped Antigravity config unwiring"
-      fi
+      STEAK_ANTIGRAVITY_BIN_DIR="$bin_dir" "$target/bin/$NAME" uninstall \
+        || die "unwire failed; $target was left untouched"
     fi
   fi
 
@@ -272,6 +259,7 @@ main() {
   TARGET=$(resolve_abs "${TARGET_RAW:-$HOME/.local/share/$NAME}")
   BIN_DIR=$(resolve_abs "${BIN_RAW:-$HOME/.local/bin}")
   validate_target_dir "$TARGET"
+  ARCHIVE="$NAME-$(platform).tar.gz"
 
   if [ "$UNINSTALL" = "1" ]; then
     uninstall_managed "$TARGET" "$BIN_DIR" "$DRY_RUN" "$NO_WIRE"
@@ -300,7 +288,7 @@ main() {
     if [ "$NO_WIRE" = "1" ]; then
       say "  wire:     skipped (--no-wire)"
     else
-      say "  wire:     python3 -I -B $TARGET/bin/$NAME install"
+      say "  wire:     $TARGET/bin/$NAME install"
     fi
     return 0
   fi
@@ -415,19 +403,16 @@ main() {
   unsafe_new=$(find "$TMP/src" \( -type l -o -name .git \) -print 2>/dev/null | head -n 1)
   [ -z "$unsafe_new" ] || die "archive contains forbidden symlink or .git entry ($unsafe_new); nothing was installed"
 
-  for req in package.json plugin.json "bin/$NAME" VERSION; do
+  for req in plugin.json "bin/$NAME" VERSION; do
     [ -f "$TMP/src/$req" ] || die "archive is missing required file $req; nothing was installed"
   done
-  got_name=$(read_pkg_field "$TMP/src/package.json" name)
+  got_name=$(read_pkg_field "$TMP/src/plugin.json" name)
   [ "$got_name" = "$NAME" ] || die "archive package name is '${got_name:-empty}', expected $NAME; nothing was installed"
   VERSION=$(tr -d ' \t\r\n' < "$TMP/src/VERSION")
-  PKG_VERSION=$(read_pkg_field "$TMP/src/package.json" version)
-  [ -n "$VERSION" ] && [ "$VERSION" = "$PKG_VERSION" ] || die "archive VERSION ('$VERSION') does not match package.json ('$PKG_VERSION'); nothing was installed"
+  PKG_VERSION=$(read_pkg_field "$TMP/src/plugin.json" version)
+  [ -n "$VERSION" ] && [ "$VERSION" = "$PKG_VERSION" ] || die "archive VERSION ('$VERSION') does not match plugin.json ('$PKG_VERSION'); nothing was installed"
 
   chmod 755 "$TMP/src/bin/$NAME"
-  for py in "$TMP/src/scripts"/*.py; do
-    [ -f "$py" ] && chmod 755 "$py"
-  done
   printf 'managed-by=%s-installer\nversion=%s\n' "$NAME" "$VERSION" > "$TMP/src/$MANAGED_MARK"
 
   # Inspect existing target before touching disk.
@@ -517,16 +502,12 @@ main() {
   WIRED=0
   if [ "$NO_WIRE" = "1" ]; then
     say "Skipped Antigravity wiring (--no-wire)."
-  elif command -v python3 >/dev/null 2>&1; then
+  else
     STEAK_ANTIGRAVITY_BIN_DIR="$BIN_DIR" STEAK_ANTIGRAVITY_SKIP_BIN_LINK=1 \
-      python3 -I -B "$TARGET/bin/$NAME" install \
+      "$TARGET/bin/$NAME" install \
       || die "$NAME install failed; files are installed at $TARGET"
     WIRED=1
-  else
-    warn "python3 not found on PATH; skipped Antigravity wiring. Install Python 3, then run: $TARGET/bin/$NAME install"
   fi
-
-  check_node_hint
 
   if [ -n "$PREVIOUS" ]; then
     say "Upgraded $NAME from $PREVIOUS to $VERSION."

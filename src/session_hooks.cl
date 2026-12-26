@@ -1637,3 +1637,31 @@ fn test_usage_snapshot() {
     assert_eq!(snap["fiveHour"]["usedPercent"].as_f64(), Some(75.0));
     assert!(usage_snapshot(&json!( {}), &json!(null), 7).is_null());
 }
+
+/// The pane's PID, only when this process's first non-shell ancestor is that pane.
+pub fn owned_pane_pid() -> Option<i64> {
+    let pid = common::pane_session()["panePid"].as_i64().unwrap_or(0);
+    if pane_process(pid) {
+        Some(pid)
+    } else {
+        None
+    }
+}
+
+/// True only for a conversation other than the coordinator the statusLine pinned for this pane.
+pub fn is_child_conversation(conversation: &str) -> bool {
+    let Some(pid) = owned_pane_pid() else {
+        return false;
+    };
+    if conversation.trim().is_empty() {
+        return false;
+    }
+    let state = common::read_owned_json(&format!("{}/pane-activity/pid-{}.json", common::data_dir(&common::home_dir()), pid), MAX_STATE);
+    let coordinator = state["coordinatorHash"].as_str().unwrap_or("").to_string();
+    state["pid"].as_i64() == Some(pid) && state["coordinatorPinnedByStatusline"].as_bool() == Some(true) && !coordinator.is_empty() && hash_conversation(conversation) != coordinator
+}
+
+/// A new model call in a conversation cancels its pending resume. Prints nothing.
+pub fn cancel_pre_invocation(conversation: &str) {
+    cancel(&resume_dir(), conversation, "pre_invocation", false, "");
+}
