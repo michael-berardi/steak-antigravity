@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.12 - 2026-12-25
+
+### Changed
+- SessionStart operator rules now prefer `~/.config/gauss/AGENTS.md` over `~/.pi/agent/AGENTS.md` when present.
+
 ## 0.5.10 - 2026-12-24
 
 ### Fixed
