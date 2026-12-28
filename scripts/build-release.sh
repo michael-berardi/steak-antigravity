@@ -3,7 +3,7 @@
 #   steak-antigravity-<os>-<arch>.tar.gz  plugin and program for macOS and Linux (arm64, x86_64)
 #   install.sh                checksum-verified one-liner installer
 #   SHA256SUMS                SHA-256 checksums of the files above (self-verified)
-# Needs clack and a running Docker. Usage: scripts/build-release.sh [out-dir]
+# Needs clack, a Developer ID Application identity, and Linack or a running Docker. Usage: scripts/build-release.sh [out-dir]
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -80,6 +80,15 @@ printf '%s\n' "$COMMIT" > "$STAGE/bundle/COMMIT"
 # macOS programs are built here; Linux programs (static) in a container.
 "$CLACK" build --release --strip --strict --target aarch64-apple-darwin -o "$STAGE/programs/macos-arm64" . || die "macOS arm64 build failed"
 "$CLACK" build --release --strip --strict --target x86_64-apple-darwin -o "$STAGE/programs/macos-x86_64" . || die "macOS x86_64 build failed"
+# A Developer ID signature for the macOS programs. ALLOW_UNSIGNED=1 is for a local trial build, never for a release.
+if [ "${ALLOW_UNSIGNED:-}" != 1 ]; then
+  ID="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)}"
+  [ -n "$ID" ] || die "no Developer ID Application identity in the keychain; set CODESIGN_IDENTITY"
+  for program in macos-arm64 macos-x86_64; do
+    codesign --force --options runtime --timestamp --identifier steak-antigravity --sign "$ID" "$STAGE/programs/$program" || die "signing $program failed"
+    codesign --verify --strict "$STAGE/programs/$program" || die "the signature of $program is not valid"
+  done
+fi
 sh scripts/build-linux.sh "$STAGE/linux" || die "Linux build failed"
 cp "$STAGE/linux/arm64/steak-antigravity" "$STAGE/programs/linux-arm64"
 cp "$STAGE/linux/x86_64/steak-antigravity" "$STAGE/programs/linux-x86_64"

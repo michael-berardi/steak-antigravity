@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 - 2026-12-28
+
+### Changed
+- Rebuilt with Clack 0.10.10. Commands, hooks and the MCP server work as before.
+- The macOS programs are signed with a Developer ID.
+
 ## 0.6.0 - 2026-12-26
 
 ### Changed
