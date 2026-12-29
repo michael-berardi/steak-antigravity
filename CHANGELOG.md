@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 - 2026-12-29
+
+### Fixed
+- Replace closure-inlined test helpers with concrete `HarnessEnv` / `pre_invocation_messages_core` so `--strict` release builds verify cleanly with zero unproved obligations.
+
 ## 0.6.2 - 2026-12-29
 
 ### Fixed
