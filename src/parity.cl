@@ -62,6 +62,8 @@ const DELEGATION_NUDGE_AFTER: i64 = 40;
 
 pub const DELEGATION_NUDGE_TEXT: &str = "[USAP] You have run many tool calls in a row without subagents. If any remaining part is independent of the rest (another repo or file set, research, a review, a separate fix), dispatch it now with ultraterm_subagents in one background wave and keep integrating here. If everything left is one tightly coupled change, continue.";
 
+pub const GAUSS_DELEGATION_NUDGE_TEXT: &str = "[USAP] You have run many tool calls in a row without subagents. If any remaining part is independent of the rest (another repo or file set, research, a review, a separate fix), dispatch it now with usap_subagents in one background wave and keep integrating here. If everything left is one tightly coupled change, continue.";
+
 const BRIEF_RULE: &str = "- Keep your reasoning short: pick the next step and take it. Do not restate the task, and do not narrate between tool calls.";
 
 const WORK_RULES: &str = "Work rules:\n- Be economical with steps. Send independent tool calls together in one step (several reads, or several checks, at once) instead of one per step.\n- Gather context once. Do not re-read a file you just read or wrote, and do not list a directory twice.\n- For large files and logs, search or compute with a command instead of reading the whole file.\n- After a change, check it once: run the project's tests or check script when one exists, otherwise run the changed code. If it fails, fix it and run again. Report failures as failures.\n- A request with several parts is done only when every part is done. Change only what was asked.\n- Final reply: a few short lines saying what changed and how you checked it.";
@@ -421,8 +423,8 @@ pub fn tool_args(payload: &Value) -> Value {
     }
 }
 
-fn names_usap_tool(text: &str) -> bool {
-    for tool in ["ultraterm_subagents", "ultraterm_hub"].iter() {
+fn names_any_tool(text: &str, tools: &[&str]) -> bool {
+    for tool in tools.iter() {
         if text.ends_with(*tool) {
             let before = text[..text.len() - tool.len()].chars().last();
             match before {
@@ -438,6 +440,91 @@ fn names_usap_tool(text: &str) -> bool {
         }
     }
     false
+}
+
+fn names_usap_tool(text: &str) -> bool {
+    names_any_tool(text, &["ultraterm_subagents", "ultraterm_hub", "usap_subagents", "usap_hub"])
+}
+
+fn names_gauss_usap_tool(text: &str) -> bool {
+    names_any_tool(text, &["usap_subagents", "usap_hub"])
+}
+
+fn uses_gauss_tools(name: &str, args: &Value) -> bool {
+    let lower = name.to_lowercase();
+    if lower.contains("gauss-tools") || names_gauss_usap_tool(name) {
+        return true;
+    }
+    if !lower.contains("mcp") {
+        return false;
+    }
+    for key in ["ServerName", "serverName", "server_name", "Server", "server", "McpServerName"].iter() {
+        let value = decode(args[*key].as_str().unwrap_or(""));
+        if value.trim().to_lowercase() == "gauss-tools" {
+            return true;
+        }
+    }
+    for key in ["ToolName", "toolName", "tool_name", "Tool", "tool", "Name", "name", "McpToolName"].iter() {
+        let value = decode(args[*key].as_str().unwrap_or(""));
+        let trimmed = value.trim();
+        if trimmed.len() <= 256 && (trimmed.to_lowercase().contains("gauss-tools") || names_gauss_usap_tool(trimmed)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_gauss_harness_name(value: &str) -> bool {
+    value.trim().to_lowercase() == "gauss"
+}
+
+fn explicit_harness_env(lookup: &dyn Fn(&str) -> String) -> Option<String> {
+    for key in ["ULTRATERM_HARNESS", "ULTRATERM_HARNESS_ID"].iter() {
+        let value = lookup(key);
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+fn has_gauss_session_env(lookup: &dyn Fn(&str) -> String) -> bool {
+    for key in ["GAUSS_SESSION_ID", "GAUSS_SESSION", "GAUSS_PARENT_PID", "GAUSS_TRANSCRIPT"].iter() {
+        if !lookup(key).trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn env_is_gauss_harness(lookup: &dyn Fn(&str) -> String) -> bool {
+    if let Some(harness) = explicit_harness_env(lookup) {
+        return is_gauss_harness_name(&harness);
+    }
+    has_gauss_session_env(lookup)
+}
+
+fn resolve_is_gauss_harness(persisted_harness: &str, lookup: &dyn Fn(&str) -> String) -> bool {
+    if let Some(harness) = explicit_harness_env(lookup) {
+        return is_gauss_harness_name(&harness);
+    }
+    if has_gauss_session_env(lookup) {
+        return true;
+    }
+    is_gauss_harness_name(persisted_harness)
+}
+
+pub fn delegation_nudge_text_for(is_gauss: bool) -> &'static str {
+    if is_gauss {
+        GAUSS_DELEGATION_NUDGE_TEXT
+    } else {
+        DELEGATION_NUDGE_TEXT
+    }
+}
+
+pub fn delegation_nudge_text() -> &'static str {
+    delegation_nudge_text_for(env_is_gauss_harness(&|k| env::var(k).unwrap_or_default()))
 }
 
 // A USAP dispatch or hub call (direct or through call_mcp_tool) or native Antigravity delegation.
@@ -697,7 +784,7 @@ fn add_known(state: &mut Value, paths: &Vec<String>) -> bool {
 
 // ---- PostToolUse: read tracking and the delegation counter ----
 
-pub fn record_post_tool(payload: &Value, data: &str) {
+fn record_post_tool_with_env(payload: &Value, data: &str, env_lookup: &dyn Fn(&str) -> String) {
     let key = conversation_key(payload["conversationId"].as_str().unwrap_or(""));
     let track_reads = write_guard_enabled();
     let count_calls = delegation_nudge_enabled();
@@ -728,6 +815,7 @@ pub fn record_post_tool(payload: &Value, data: &str) {
         return;
     }
     let dispatch = count_calls && is_usap_dispatch(&name, &args);
+    let gauss_tools = count_calls && explicit_harness_env(env_lookup).is_none() && uses_gauss_tools(&name, &args);
     let Some(base) = state_dir(data, true) else {
         return;
     };
@@ -738,6 +826,9 @@ pub fn record_post_tool(payload: &Value, data: &str) {
     let mut state = load_state(&path);
     let mut changed = !seen.is_empty() && add_known(&mut state, &seen);
     if count_calls {
+        if gauss_tools {
+            state["harness"] = json!("gauss");
+        }
         if dispatch {
             state["serialCalls"] = json!(0);
             state["nudgePending"] = json!(false);
@@ -762,6 +853,10 @@ pub fn record_post_tool(payload: &Value, data: &str) {
             warn(&format!("parity state update failed ({})", e));
         }
     }
+}
+
+pub fn record_post_tool(payload: &Value, data: &str) {
+    record_post_tool_with_env(payload, data, &|k| env::var(k).unwrap_or_default());
 }
 
 // ---- PreToolUse: write-requires-read ----
@@ -1068,12 +1163,13 @@ pub fn read_route_notice(data: &str, ancestors: &dyn Fn() -> Vec<i64>, now: i64)
     None
 }
 
-pub fn pre_invocation_messages(
+fn pre_invocation_messages_with_env(
 conversation_id: &str,
 data: &str,
 notice: Option<String>,
 is_child: &dyn Fn(&str) -> bool,
 usap_ready: &dyn Fn() -> bool,
+env_lookup: &dyn Fn(&str) -> String,
 ) -> Vec<String> {
     let mut messages: Vec<String> = Vec::new();
     let key = conversation_key(conversation_id);
@@ -1119,7 +1215,8 @@ usap_ready: &dyn Fn() -> bool,
     if want_nudge && state["nudgePending"].as_bool() == Some(true) {
         state["nudgePending"] = json!(false);
         if deliver_nudge {
-            messages.push(DELEGATION_NUDGE_TEXT.to_string());
+            let is_gauss = resolve_is_gauss_harness(state["harness"].as_str().unwrap_or(""), env_lookup);
+            messages.push(delegation_nudge_text_for(is_gauss).to_string());
         }
         changed = true;
     }
@@ -1130,6 +1227,16 @@ usap_ready: &dyn Fn() -> bool,
         }
     }
     messages
+}
+
+pub fn pre_invocation_messages(
+conversation_id: &str,
+data: &str,
+notice: Option<String>,
+is_child: &dyn Fn(&str) -> bool,
+usap_ready: &dyn Fn() -> bool,
+) -> Vec<String> {
+    pre_invocation_messages_with_env(conversation_id, data, notice, is_child, usap_ready, &|k| env::var(k).unwrap_or_default())
 }
 
 fn test_dir(tag: &str) -> String {
@@ -1200,6 +1307,300 @@ fn nudges_once_after_forty_calls_and_notice_once() {
     let _ = fs::write(&format!("{}/usap-route-notice/7.json", dir), "{\"at\":1000,\"text\":\"down\"}");
     assert!(read_route_notice(&dir, &|| vec![7], 1100) == Some("down".to_string()));
     assert!(read_route_notice(&dir, &|| vec![7], 3000).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gauss_usap_tools_reset_delegation_counter() {
+    assert!(is_usap_dispatch("usap_subagents", &json!( {})));
+    assert!(is_usap_dispatch("usap_hub", &json!( {})));
+    assert!(is_usap_dispatch("gauss-tools/usap_subagents", &json!( {})));
+    assert!(is_usap_dispatch("gauss-tools/usap_hub", &json!( {})));
+    assert!(is_usap_dispatch("mcp__gauss-tools__usap_subagents", &json!( {})));
+    assert!(is_usap_dispatch("call_mcp_tool", &json!( {
+        "ServerName": "gauss-tools", "ToolName": "usap_subagents"
+    })));
+    assert!(is_usap_dispatch("call_mcp_tool", &json!( {
+        "ServerName": "gauss-tools", "ToolName": "\"usap_hub\""
+    })));
+    assert!(is_usap_dispatch("call_mcp_tool", &json!( {
+        "ServerName": "gauss-tools", "ToolName": "gauss-tools/usap_subagents"
+    })));
+    assert!(!is_usap_dispatch("call_mcp_tool", &json!( {
+        "ServerName": "gauss-tools", "ToolName": "bash"
+    })));
+    assert!(!is_usap_dispatch("myusap_hub", &json!( {})));
+    assert!(!is_usap_dispatch("myusap_subagents", &json!( {})));
+
+    let dir = test_dir("gauss-reset");
+    let empty_env = &|_: &str| String::new();
+    let base = state_dir(&dir, true).unwrap();
+
+    // Direct usap_subagents and usap_hub reset serialCalls and clear nudgePending.
+    for (conv, tool) in [("g-direct-sub", "usap_subagents"), ("g-direct-hub", "usap_hub")].iter() {
+        let non_usap = json!( {
+            "conversationId": *conv, "toolCall": {
+                "name": "grep_search", "args": {}
+            }
+        });
+        for _ in 0..40 {
+            record_post_tool_with_env(&non_usap, &dir, empty_env);
+        }
+        record_post_tool_with_env(&non_usap, &dir, empty_env);
+        let before = load_state(&format!("{}/{}.json", base, conversation_key(conv)));
+        assert!(before["nudgePending"].as_bool() == Some(true));
+        assert!(before["serialCalls"].as_i64() == Some(1));
+
+        let dispatch = json!( {
+            "conversationId": *conv, "toolCall": {
+                "name": *tool, "args": {}
+            }
+        });
+        record_post_tool_with_env(&dispatch, &dir, empty_env);
+        let after = load_state(&format!("{}/{}.json", base, conversation_key(conv)));
+        assert!(after["serialCalls"].as_i64() == Some(0));
+        assert!(after["nudgePending"].as_bool() == Some(false));
+        assert!(pre_invocation_messages_with_env(conv, &dir, None, &|_| false, &|| true, empty_env).is_empty());
+    }
+
+    // call_mcp_tool with usap_subagents and usap_hub reset serialCalls and clear nudgePending.
+    for (conv, tool) in [("g-mcp-sub", "usap_subagents"), ("g-mcp-hub", "usap_hub")].iter() {
+        let non_usap = json!( {
+            "conversationId": *conv, "toolCall": {
+                "name": "call_mcp_tool", "args": {
+                    "ServerName": "gauss-tools", "ToolName": "bash"
+                }
+            }
+        });
+        for _ in 0..40 {
+            record_post_tool_with_env(&non_usap, &dir, empty_env);
+        }
+        record_post_tool_with_env(&non_usap, &dir, empty_env);
+        let before = load_state(&format!("{}/{}.json", base, conversation_key(conv)));
+        assert!(before["nudgePending"].as_bool() == Some(true));
+        assert!(before["serialCalls"].as_i64() == Some(1));
+
+        let dispatch = json!( {
+            "conversationId": *conv, "toolCall": {
+                "name": "call_mcp_tool", "args": {
+                    "ServerName": "gauss-tools", "ToolName": *tool
+                }
+            }
+        });
+        record_post_tool_with_env(&dispatch, &dir, empty_env);
+        let after = load_state(&format!("{}/{}.json", base, conversation_key(conv)));
+        assert!(after["serialCalls"].as_i64() == Some(0));
+        assert!(after["nudgePending"].as_bool() == Some(false));
+        assert!(pre_invocation_messages_with_env(conv, &dir, None, &|_| false, &|| true, empty_env).is_empty());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delegation_nudge_text_matches_harness() {
+    let dir = test_dir("nudge-harness");
+    let empty_env = &|_: &str| String::new();
+    let base = state_dir(&dir, true).unwrap();
+
+    let call_agy = json!( {
+        "conversationId": "agy-conv", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_agy, &dir, empty_env);
+    }
+    let agy_msgs = pre_invocation_messages_with_env("agy-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS_ID" {
+            "antigravity".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(agy_msgs.len() == 1);
+    assert!(agy_msgs[0] == DELEGATION_NUDGE_TEXT);
+    assert!(agy_msgs[0].contains("ultraterm_subagents") && !agy_msgs[0].contains("usap_subagents"));
+
+    let call_pi = json!( {
+        "conversationId": "pi-conv", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_pi, &dir, empty_env);
+    }
+    let pi_msgs = pre_invocation_messages_with_env("pi-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS" {
+            "steak-pi".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(pi_msgs.len() == 1);
+    assert!(pi_msgs[0] == DELEGATION_NUDGE_TEXT);
+
+    let call_gauss_env = json!( {
+        "conversationId": "gauss-env-conv", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_gauss_env, &dir, empty_env);
+    }
+    let gauss_env_msgs = pre_invocation_messages_with_env("gauss-env-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS" {
+            "gauss".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(gauss_env_msgs.len() == 1);
+    assert!(gauss_env_msgs[0] == GAUSS_DELEGATION_NUDGE_TEXT);
+    assert!(gauss_env_msgs[0].contains("usap_subagents") && !gauss_env_msgs[0].contains("ultraterm_subagents"));
+
+    let call_gauss_id = json!( {
+        "conversationId": "gauss-id-conv", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_gauss_id, &dir, empty_env);
+    }
+    let gauss_id_msgs = pre_invocation_messages_with_env("gauss-id-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS_ID" {
+            "gauss".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(gauss_id_msgs.len() == 1);
+    assert!(gauss_id_msgs[0] == GAUSS_DELEGATION_NUDGE_TEXT);
+
+    let call_gauss_session = json!( {
+        "conversationId": "gauss-session-conv", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_gauss_session, &dir, empty_env);
+    }
+    let gauss_session_msgs = pre_invocation_messages_with_env("gauss-session-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "GAUSS_SESSION_ID" {
+            "sess-1".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(gauss_session_msgs.len() == 1);
+    assert!(gauss_session_msgs[0] == GAUSS_DELEGATION_NUDGE_TEXT);
+
+    // Persisted state["harness"] = "gauss" is set only when explicit harness env is unset.
+    let call_gauss_tools = json!( {
+        "conversationId": "gauss-tools-conv", "toolCall": {
+            "name": "call_mcp_tool", "args": {
+                "ServerName": "gauss-tools", "ToolName": "bash"
+            }
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_gauss_tools, &dir, empty_env);
+    }
+    let persisted = load_state(&format!("{}/{}.json", base, conversation_key("gauss-tools-conv")));
+    assert!(persisted["harness"].as_str() == Some("gauss"));
+    let gauss_tools_msgs = pre_invocation_messages_with_env("gauss-tools-conv", &dir, None, &|_| false, &|| true, empty_env);
+    assert!(gauss_tools_msgs.len() == 1);
+    assert!(gauss_tools_msgs[0] == GAUSS_DELEGATION_NUDGE_TEXT);
+
+    // Explicit ULTRATERM_HARNESS=antigravity overrides persisted state["harness"] = "gauss".
+    let call_override = json!( {
+        "conversationId": "override-conv", "toolCall": {
+            "name": "call_mcp_tool", "args": {
+                "ServerName": "gauss-tools", "ToolName": "bash"
+            }
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_override, &dir, empty_env);
+    }
+    let stale_state = load_state(&format!("{}/{}.json", base, conversation_key("override-conv")));
+    assert!(stale_state["harness"].as_str() == Some("gauss"));
+    let override_msgs = pre_invocation_messages_with_env("override-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS" {
+            "antigravity".to_string()
+        } else if k == "GAUSS_SESSION_ID" {
+            "sess-stale".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(override_msgs.len() == 1);
+    assert!(override_msgs[0] == DELEGATION_NUDGE_TEXT);
+    assert!(override_msgs[0].contains("ultraterm_subagents") && !override_msgs[0].contains("usap_subagents"));
+
+    // Explicit ULTRATERM_HARNESS_ID=agy also overrides persisted state["harness"] = "gauss".
+    let call_override_id = json!( {
+        "conversationId": "override-id-conv", "toolCall": {
+            "name": "call_mcp_tool", "args": {
+                "ServerName": "gauss-tools", "ToolName": "bash"
+            }
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_override_id, &dir, empty_env);
+    }
+    let override_id_msgs = pre_invocation_messages_with_env("override-id-conv", &dir, None, &|_| false, &|| true, &|k| {
+        if k == "ULTRATERM_HARNESS_ID" {
+            "agy".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(override_id_msgs.len() == 1);
+    assert!(override_id_msgs[0] == DELEGATION_NUDGE_TEXT);
+
+    // When explicit harness env is set, observing gauss-tools does not persist state["harness"] = "gauss".
+    let call_no_persist = json!( {
+        "conversationId": "no-persist-conv", "toolCall": {
+            "name": "call_mcp_tool", "args": {
+                "ServerName": "gauss-tools", "ToolName": "bash"
+            }
+        }
+    });
+    let explicit_agy_env = &|k: &str| {
+        if k == "ULTRATERM_HARNESS" {
+            "antigravity".to_string()
+        } else {
+            String::new()
+        }
+    };
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_no_persist, &dir, explicit_agy_env);
+    }
+    let no_persist_state = load_state(&format!("{}/{}.json", base, conversation_key("no-persist-conv")));
+    assert!(no_persist_state["harness"].is_null());
+    let no_persist_msgs = pre_invocation_messages_with_env("no-persist-conv", &dir, None, &|_| false, &|| true, empty_env);
+    assert!(no_persist_msgs.len() == 1);
+    assert!(no_persist_msgs[0] == DELEGATION_NUDGE_TEXT);
+
+    // Readiness gate still blocks delegation nudge for Gauss when usap_ready is false.
+    let call_not_ready = json!( {
+        "conversationId": "gauss-not-ready", "toolCall": {
+            "name": "grep_search", "args": {}
+        }
+    });
+    for _ in 0..40 {
+        record_post_tool_with_env(&call_not_ready, &dir, empty_env);
+    }
+    let not_ready_msgs = pre_invocation_messages_with_env("gauss-not-ready", &dir, None, &|_| false, &|| false, &|k| {
+        if k == "ULTRATERM_HARNESS" {
+            "gauss".to_string()
+        } else {
+            String::new()
+        }
+    });
+    assert!(not_ready_msgs.is_empty());
+
     let _ = fs::remove_dir_all(&dir);
 }
 
