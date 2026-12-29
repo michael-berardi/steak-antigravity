@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4 - 2026-12-29
+
+### Changed
+- Rebuilt native release binaries on Clack 0.10.12.
+
 ## 0.6.3 - 2026-12-29
 
 ### Fixed
