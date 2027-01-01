@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.5 - 2027-01-01
+
+### Changed
+- Rebuilt native release binaries on Clack 0.10.13 (fixing borrowed-view use-after-free in `splitn`/`rsplitn` and view-returning calls).
+
 ## 0.6.4 - 2026-12-29
 
 ### Changed
