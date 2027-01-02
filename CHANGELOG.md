@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.7 - 2027-01-02
+
+### Changed
+- Rebuilt native release binaries on Clack 0.12.0.
+
 ## 0.6.6 - 2027-01-02
 
 ### Changed
